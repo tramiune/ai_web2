@@ -325,42 +325,6 @@ function modelForDailyPromoOrder() {
     };
 }
 
-/** Trong Firestore transaction — dùng user doc + cache đơn (transaction.get chỉ nhận doc ref, không query). */
-function readPromoCountsInTransaction(_transaction, uid, userData) {
-    const today = getVnDateString();
-    let totalCount = Number(userData.promoTotalCount);
-    let todayCount = 0;
-    let bootstrapped = false;
-
-    if (!Number.isFinite(totalCount)) {
-        const cached = (FB_CACHE.myOrders || []).filter((o) => o.userId === uid);
-        const promoOrders = cached.filter((o) => o.dailyPromo === true);
-        totalCount = promoOrders.length;
-        todayCount = promoOrders.filter((o) => o.promoDate === today).length;
-        bootstrapped = true;
-    } else {
-        const lastDate = userData.promoLastDate || '';
-        todayCount = lastDate === today ? (Number(userData.promoTodayCount) || 0) : 0;
-    }
-    return { today, totalCount, todayCount, bootstrapped };
-}
-
-function applyPromoUserDocUpdate(transaction, userRef, promoCounts, isDailyPromo, userData) {
-    const { serverTimestamp } = window.firebase;
-    const patch = { updatedAt: serverTimestamp() };
-    if (isDailyPromo) {
-        patch.promoTotalCount = promoCounts.totalCount + 1;
-        patch.promoLastDate = promoCounts.today;
-        patch.promoTodayCount = promoCounts.todayCount + 1;
-    } else if (promoCounts.bootstrapped && userData.promoTotalCount === undefined) {
-        patch.promoTotalCount = promoCounts.totalCount;
-        patch.promoLastDate = promoCounts.todayCount > 0 ? promoCounts.today : '';
-        patch.promoTodayCount = promoCounts.todayCount;
-    }
-    if (Object.keys(patch).length > 1) {
-        transaction.update(userRef, patch);
-    }
-}
 let initialCoinsBeforeTopup = 0; // Để theo dõi số dư trước khi nạp
 let starterTopupUsed = false; // Đã nạp gói starter_v2 (40k) — ẩn gói sau lần đầu
 let initialAuthSettled = false;
@@ -379,14 +343,7 @@ async function refreshStarterTopupEligibility() {
         return;
     }
     try {
-        const { db, collection, query, where, getDocs } = window.firebase;
-        const q = query(
-            collection(db, 'topups'),
-            where('userId', '==', currentUser.uid),
-            where('status', '==', 'completed')
-        );
-        const snap = await getDocs(q);
-        starterTopupUsed = snap.docs.some((doc) => isStarterTopupRecord(doc.data()));
+        starterTopupUsed = await window.nhayApi.hasUsedStarterTopup(currentUser.uid, isStarterTopupRecord);
     } catch (e) {
         console.warn('[Pricing] starter eligibility check failed:', e);
     }
@@ -552,10 +509,8 @@ async function resolveInitialLanguage() {
 let currentLang = 'en';
 window.currentLang = currentLang;
 
-function logFirebaseEvent(name, params = {}) {
-    if (window.firebase && window.firebase.analytics && window.firebase.logEvent) {
-        window.firebase.logEvent(window.firebase.analytics, name, params);
-    }
+function logFirebaseEvent(_name, _params = {}) {
+    // Legacy analytics hook (Meta Pixel & TikTok Pixel fire directly via trackMetaEvent / ttq).
 }
 
 function metaPixelId() {
@@ -695,13 +650,6 @@ window.switchLanguage = (lang) => {
     renderPricing();
     renderShowcase();
     renderServicePackages();
-    if (window.__isAdmin && typeof loadAdminPanel === 'function') {
-        if (adminActiveTab === 'orders') renderAdminOrders();
-        else if (adminActiveTab === 'topups') renderAdminTopups();
-        else if (adminActiveTab === 'users') renderAdminUsers();
-        else if (adminActiveTab === 'referrals') renderAdminReferrals();
-        else if (adminActiveTab === 'bots') renderAdminBots();
-    }
 };
 
 // --- Referral / Affiliate Capture ---
@@ -753,32 +701,7 @@ function isClientOlderThan(clientVer, minVer) {
 }
 
 async function ensureClientVersionGate() {
-    let minVer = APP_CLIENT_VERSION;
-    try {
-        const { db, doc, getDoc } = window.firebase;
-        const snap = await getDoc(doc(db, 'settings', 'client'));
-        if (snap.exists() && snap.data().minClientVersion != null) {
-            minVer = Number(snap.data().minClientVersion);
-        }
-    } catch (e) {
-        console.warn('[clientVersion] settings/client:', e);
-    }
-    window.__minClientVersion = minVer;
-    if (!isClientOlderThan(APP_CLIENT_VERSION, minVer)) return;
-
-    const bannerId = 'client-outdated-banner';
-    if (document.getElementById(bannerId)) return;
-    const banner = document.createElement('div');
-    banner.id = bannerId;
-    banner.className = 'client-outdated-banner';
-    banner.innerHTML = `
-        <p>${t('modals.client_outdated_banner')}</p>
-        <button type="button" class="btn-primary client-outdated-refresh">${t('modals.client_outdated_refresh')}</button>
-    `;
-    banner.querySelector('button')?.addEventListener('click', () => {
-        window.location.reload();
-    });
-    document.body.prepend(banner);
+    window.__minClientVersion = APP_CLIENT_VERSION;
 }
 
 // --- App Initialization ---
@@ -813,23 +736,21 @@ export async function initAppLogic() {
 
     // (Intro modal removed; login-required uses auth-modal)
 
-    if (!window.firebase?.auth || !window.firebase?.onAuthStateChanged) {
-        console.error('[Auth] Firebase chưa sẵn sàng');
+    if (!window.nhayApi) {
+        console.error('[Auth] Supabase chưa sẵn sàng');
         hideAuthLoading();
         return;
     }
 
-    const { auth, onAuthStateChanged, signOut } = window.firebase;
-
     showAuthLoading();
 
-    onAuthStateChanged(auth, async (user) => {
+    window.nhayApi.onAuthChange(async (authUser) => {
         try {
             if (requiresExternalBrowser()) {
                 hideAuthLoading();
-                if (user) {
+                if (authUser) {
                     try {
-                        await signOut(auth);
+                        await window.nhayApi.signOut();
                     } catch (e) {
                         console.warn('[Auth] signOut in external-browser gate:', e);
                     }
@@ -839,23 +760,13 @@ export async function initAppLogic() {
                 return;
             }
 
-            if (user && isAnonymousUser(user)) {
-                try {
-                    await signOut(auth);
-                } catch (e) {
-                    console.warn('[Auth] signOut anonymous:', e);
-                }
-                return;
-            }
-
-            if (user) {
-                currentUser = user;
+            if (authUser) {
                 hideAuthLoading();
                 try {
-                    await handleUserLoggedIn(user);
+                    await handleUserLoggedIn(authUser);
                 } catch (e) {
                     console.error("Auth profile error:", e);
-                    showToast(t('common.error_auth', { msg: e.message || e.code || 'Firestore' }));
+                    showToast(t('common.error_auth', { msg: e.message || e.code || 'Supabase' }));
                 }
                 return;
             }
@@ -1401,40 +1312,45 @@ async function login() {
         showToast(t('modals.inapp_browser_sub'));
         return;
     }
-    const { auth, GoogleAuthProvider, signInWithPopup } = window.firebase;
-    const provider = new GoogleAuthProvider();
     try {
-        await signInWithPopup(auth, provider);
-        window.focus(); // Đưa focus về lại tab hiện tại sau khi popup đóng
-        showToast(t('common.toast_login_success'));
+        await window.nhayApi.signInWithGoogle();
     } catch (error) {
         console.error("Login Error", error);
-        window.focus(); // Đưa focus về ngay cả khi lỗi
         showToast(t('common.toast_login_failed'));
     }
 }
 
 async function logout() {
-    const { auth, signOut } = window.firebase;
     try {
-        await signOut(auth);
+        await window.nhayApi.signOut();
         showToast(t('common.toast_logout_success'));
     } catch (error) {
         console.error("Logout Error", error);
     }
 }
 
-// --- Email/Password Auth ---
+// --- User Profile & Coin Balance (Supabase nhay_users + Realtime) ---
+async function handleUserLoggedIn(authUser) {
+    const pendingCode = getPendingReferralCode();
+    const linked = await window.nhayApi.linkOrCreateUser(pendingCode);
+    const linkedProfile = linked?.user;
+    if (!linkedProfile) {
+        throw new Error('Không thể liên kết tài khoản Nhay Cloud');
+    }
+    if (pendingCode) {
+        try { clearPendingReferralCode(); } catch (e) { }
+    }
 
-// --- User Profile & Coin Balance ---
-async function handleUserLoggedIn(user) {
-    const { db, doc, getDoc, setDoc, onSnapshot, collection, query, where } = window.firebase;
+    const user = {
+        uid: linkedProfile.uid,
+        authUid: authUser.id,
+        email: linkedProfile.email || authUser.email || '',
+        displayName: linkedProfile.displayName || authUser.user_metadata?.full_name || authUser.user_metadata?.name || (linkedProfile.email ? linkedProfile.email.split('@')[0] : ''),
+        photoURL: linkedProfile.photoURL || authUser.user_metadata?.avatar_url || authUser.user_metadata?.picture || '',
+        isAnonymous: false,
+    };
+    currentUser = user;
 
-    const userRefEarly = doc(db, 'users', user.uid);
-    const userSnapEarly = await getDoc(userRefEarly);
-    const profileEarly = userSnapEarly.exists() ? userSnapEarly.data() : null;
-
-    // Ẩn Auth Modal bắt buộc
     const authModal = document.getElementById('auth-modal');
     if (authModal) authModal.style.display = 'none';
 
@@ -1452,11 +1368,10 @@ async function handleUserLoggedIn(user) {
 
     const dropdownName = document.getElementById('dropdown-user-name');
     const dropdownEmail = document.getElementById('dropdown-user-email');
-    if (dropdownName) dropdownName.innerText = userDisplayLabel(user, profileEarly);
-    if (dropdownEmail) dropdownEmail.innerText = userEmailLabel(user, profileEarly);
+    if (dropdownName) dropdownName.innerText = userDisplayLabel(user, linkedProfile);
+    if (dropdownEmail) dropdownEmail.innerText = userEmailLabel(user, linkedProfile);
     updateLogoutMenuItem(user);
 
-    // Avatar for user menu button
     const avatarImg = document.getElementById('user-menu-avatar');
     const avatarFallback = document.getElementById('user-menu-avatar-fallback');
     const photoUrl = user.photoURL;
@@ -1471,13 +1386,11 @@ async function handleUserLoggedIn(user) {
         }
     }
 
-    // Hiển thị Profile Menu
     const dashIn = document.getElementById('dashboard-logged-in');
     const dashOut = document.getElementById('dashboard-auth-placeholder');
     if (dashIn) dashIn.style.display = 'block';
     if (dashOut) dashOut.style.display = 'none';
 
-    // Xử lý hành động đang chờ (ví dụ: mở modal tạo đơn sau khi login)
     if (window.pendingAction === 'openOrderModal') {
         window.pendingAction = null;
         setTimeout(() => {
@@ -1487,221 +1400,93 @@ async function handleUserLoggedIn(user) {
 
     // TikTok Pixel: Identify User for Advanced Matching
     if (typeof ttq !== 'undefined' && user.email) {
-        ttq.identify({
-            email: user.email
-        });
-        console.log("🎯 TikTok Pixel: Identified user for Advanced Matching");
+        ttq.identify({ email: user.email });
     }
     updateMetaAdvancedMatching(user);
 
-    // Firebase/Google Identify
-    if (user.email) {
-        trackAnalyticsEvent('login', { method: 'email' });
-        console.log("🎯 Firebase Analytics: User identified");
-    }
-
-    const userRef = userRefEarly;
-    const userSnap = userSnapEarly;
-
-    const isBootstrapSuperAdmin = !!userEmailSafe(user) && SUPER_ADMIN_EMAILS.includes(user.email);
-
-    if (!userSnap.exists()) {
-        const defaultName = userDisplayLabel(user);
-        const defaultPhoto = user.photoURL || "https://www.gravatar.com/avatar/00000000000000000000000000000000?d=mp&f=y";
-
-        // Resolve pending referral code (if any) before creating user doc.
-        // Wrapped in try/catch so any affiliate error never blocks signup.
-        let referredBy = null;
-        try {
-            const pendingCode = getPendingReferralCode();
-            if (pendingCode) {
-                const refCodeSnap = await getDoc(doc(db, "referralCodes", pendingCode));
-                if (refCodeSnap.exists()) {
-                    const refUid = refCodeSnap.data().uid;
-                    if (refUid && refUid !== user.uid) {
-                        referredBy = refUid;
-                        console.log('[Referral] Linking new user to referrer:', refUid);
-                    } else {
-                        console.log('[Referral] Self-referral or invalid code, skipped.');
-                    }
-                } else {
-                    console.log('[Referral] Pending code not found in DB, skipped:', pendingCode);
-                }
-            }
-        } catch (e) {
-            console.warn('[Referral] Resolve referredBy failed (non-blocking):', e.message);
-        }
-
-        const newUserPayload = {
-            uid: user.uid,
-            displayName: defaultName,
-            email: userEmailSafe(user),
-            photoURL: defaultPhoto,
-            authProvider: isAnonymousUser(user) ? 'anonymous' : (user.providerData?.[0]?.providerId || 'google.com'),
-            coins: 0,
-            role: isBootstrapSuperAdmin ? 'super-admin' : 'user',
-            createdAt: window.firebase.serverTimestamp(),
-            updatedAt: window.firebase.serverTimestamp()
-        };
-        if (referredBy) newUserPayload.referredBy = referredBy;
-
-        await setDoc(userRef, newUserPayload);
-
+    if (linked.isNew) {
         trackMetaEvent('CompleteRegistration', {
             value: 0,
             currency: 'VND',
             status: true,
-            content_name: isAnonymousUser(user) ? 'anonymous' : (user.providerData?.[0]?.providerId || 'signup')
+            content_name: 'google.com'
         });
-
-        // Clear the pending ref code after a successful signup attempt.
-        if (referredBy) {
-            try { clearPendingReferralCode(); } catch (e) { }
-        }
-
-        // Gửi thông báo Telegram khi có user mới đăng ký
-        // sendTelegramMessage(`🆕 <b>USER MỚI ĐĂNG KÝ!</b>\n👤 Tên: ${escapeHTML(defaultName)}\n📧 Email: ${escapeHTML(user.email)}\n🕐 Thời gian: ${new Date().toLocaleString('vi-VN')}`);
-    } else {
-        // Nếu đã có user nhưng email thuộc list bootstrap mà chưa có role admin thì cập nhật
-        const userData = userSnap.data();
-        if (isBootstrapSuperAdmin && userData.role !== 'super-admin') {
-            await window.firebase.updateDoc(userRef, { role: 'super-admin' });
-        }
     }
 
-    fbSub('userProfile', onSnapshot(userRef, (snapshot) => {
-        if (snapshot.exists()) {
-            const data = snapshot.data();
-            FB_CACHE.userProfile = data;
-            const emailKey = (data.email || '').trim().toLowerCase();
-            if (emailKey) {
-                const { db, doc, getDoc } = window.firebase;
-                getDoc(doc(db, 'batchChannelAllowlist', emailKey)).then(snap => {
-                    window.__batchChannelAllowed = snap.exists();
-                    renderPricing();
-                    updateCoursePromoBtnVisibility();
-                }).catch(err => {
-                    console.warn('[BatchChannel] check error:', err);
-                    window.__batchChannelAllowed = false;
-                    renderPricing();
-                    updateCoursePromoBtnVisibility();
-                });
-            } else {
-                window.__batchChannelAllowed = false;
-                renderPricing();
-                updateCoursePromoBtnVisibility();
-            }
-            const currentCoins = data.coins || 0;
+    if (user.email) {
+        trackAnalyticsEvent('login', { method: 'google' });
+    }
 
-            // [TỐI ƯU] KHÔNG còn log 'login' event ở đây nữa.
-            // Listener này fire mỗi khi user.coins / role / v.v. thay đổi (nhiều lần),
-            // log 'login' ở đây sẽ làm sai lệch analytics + tốn write phụ.
-            // Login event đã được log đúng ở callback đăng nhập rồi.
+    window.__batchChannelAllowed = Boolean(linked.isBatchChannelAllowed);
 
-            // Tự động nhận biết nạp coin thành công
-            const topupModal = document.getElementById('topup-modal');
-            if (topupModal && topupModal.style.display === 'flex' && currentCoins > initialCoinsBeforeTopup) {
-                showToast(t('common.toast_coins_added'));
-                closeModal('topup-modal');
-                // Hiệu ứng pháo hoa hoặc rung nhẹ balance
-                document.querySelectorAll('.coin-balance-text').forEach(el => {
-                    el.classList.add('coin-update-glow');
-                    setTimeout(() => el.classList.remove('coin-update-glow'), 2000);
-                });
+    const applyProfileData = (data) => {
+        if (!data) return;
+        FB_CACHE.userProfile = data;
+        window.__currentUserData = data;
+        renderPricing();
+        updateCoursePromoBtnVisibility();
+        const currentCoins = Number(data.coins || 0);
 
-                // Notify Telegram
-                const addedCoins = currentCoins - initialCoinsBeforeTopup;
+        // Tự động nhận biết nạp coin thành công
+        const topupModal = document.getElementById('topup-modal');
+        if (topupModal && topupModal.style.display === 'flex' && currentCoins > initialCoinsBeforeTopup) {
+            showToast(t('common.toast_coins_added'));
+            closeModal('topup-modal');
+            document.querySelectorAll('.coin-balance-text').forEach(el => {
+                el.classList.add('coin-update-glow');
+                setTimeout(() => el.classList.remove('coin-update-glow'), 2000);
+            });
 
-                // Firebase Analytics (GA4): Purchase — chỉ bắn 1 lần
-                const purchaseValue = selectedTopupPackage ? selectedTopupPackage.amount : addedCoins * 1000;
-                const purchaseId = selectedTopupPackage ? selectedTopupPackage.id : 'coin_topup';
-                const purchaseName = selectedTopupPackage ? selectedTopupPackage.name : 'Coin Topup';
-                logFirebaseEvent('purchase', {
+            const addedCoins = currentCoins - initialCoinsBeforeTopup;
+            const purchaseValue = selectedTopupPackage ? selectedTopupPackage.amount : addedCoins * 1000;
+            const purchaseId = selectedTopupPackage ? selectedTopupPackage.id : 'coin_topup';
+            const purchaseName = selectedTopupPackage ? selectedTopupPackage.name : 'Coin Topup';
+
+            logFirebaseEvent('purchase', {
+                value: purchaseValue,
+                currency: 'VND',
+                transaction_id: `topup_${Date.now()}`,
+                items: [{ item_id: purchaseId, item_name: purchaseName }]
+            });
+
+            if (typeof ttq !== 'undefined') {
+                ttq.track('CompletePayment', {
                     value: purchaseValue,
                     currency: 'VND',
-                    transaction_id: `topup_${Date.now()}`,
-                    items: [{ item_id: purchaseId, item_name: purchaseName }]
+                    content_id: purchaseId
                 });
-
-                // TikTok Pixel: CompletePayment
-                if (typeof ttq !== 'undefined') {
-                    ttq.track('CompletePayment', {
-                        value: purchaseValue,
-                        currency: 'VND',
-                        content_id: purchaseId
-                    });
-                }
-
-                trackMetaEvent('Purchase', {
-                    value: purchaseValue,
-                    currency: 'VND',
-                    content_ids: [purchaseId],
-                    content_name: purchaseName,
-                    content_type: 'product',
-                    num_items: 1
-                });
-
-                refreshStarterTopupEligibility().then(() => renderPricing());
             }
 
-            document.querySelectorAll('.coin-balance-text').forEach(el => el.innerText = currentCoins);
-            document.querySelectorAll('.user-greeting-text').forEach(el => el.innerText = t('dashboard.greeting', { name: data.displayName }));
-            document.querySelectorAll('.user-email-text').forEach(el => el.innerText = data.email);
+            trackMetaEvent('Purchase', {
+                value: purchaseValue,
+                currency: 'VND',
+                content_ids: [purchaseId],
+                content_name: purchaseName,
+                content_type: 'product',
+                num_items: 1
+            });
 
-            // Check Admin Rights từ Database
-            const isAdmin = data.role === 'admin' || data.role === 'super-admin';
-            const isSuperAdmin = data.role === 'super-admin';
-
-            // [TỐI ƯU] Lưu trạng thái admin vào window để các nơi khác đọc.
-            // KHÔNG còn auto-call loadAdminPanel ở đây nữa - hàm đó sẽ chỉ chạy khi
-            // admin click vào trang Admin Panel (hook vào showAdminPanel).
-            // Trước đây: mỗi khi user.coins đổi -> listener fire -> loadAdminPanel
-            // -> +2 listener (orders + topups) leak liên tục.
-            window.__currentUserData = data;
-            window.__isAdmin = isAdmin;
-            window.__isSuperAdmin = isSuperAdmin;
-
-            updateBatchChannelNewBadge();
-
-            if (isAdmin) {
-                const adminProfileItem = document.getElementById('admin-dropdown-item-profile');
-                if (adminProfileItem) adminProfileItem.style.display = 'flex';
-                const adminDivider = document.getElementById('admin-dropdown-divider');
-                if (adminDivider) adminDivider.style.display = 'block';
-
-                if (isSuperAdmin) {
-                    const tabUsersEl = document.getElementById('tab-users');
-                    if (tabUsersEl) tabUsersEl.style.display = 'block';
-                }
-
-                // [TỐI ƯU - DEFENSIVE] Nếu user đang xem admin panel ngay lúc này
-                // (ví dụ: refresh trang khi đang ở admin, hoặc vừa được cấp quyền admin
-                // và đã navigate vào admin panel) -> đảm bảo có subscription.
-                // Hàm subscribeAdmin* có guard idempotent (fbHas) nên KHÔNG leak
-                // dù listener này fire nhiều lần.
-                const adminPanelEl = document.getElementById('admin-panel');
-                if (adminPanelEl && adminPanelEl.style.display === 'block') {
-                    loadAdminPanel();
-                }
-            } else {
-                const adminProfileItem = document.getElementById('admin-dropdown-item-profile');
-                if (adminProfileItem) adminProfileItem.style.display = 'none';
-                const adminDivider = document.getElementById('admin-dropdown-divider');
-                if (adminDivider) adminDivider.style.display = 'none';
-
-                // Nếu user vừa bị gỡ quyền admin -> cleanup admin listener đang sống
-                fbUnsub('adminOrders');
-                fbUnsub('adminTopups');
-                fbUnsub('adminUsers');
-                fbUnsub('adminReferrals');
-
-                const adminPanelEl = document.getElementById('admin-panel');
-                if (adminPanelEl) adminPanelEl.style.display = 'none';
-            }
+            refreshStarterTopupEligibility().then(() => renderPricing());
         }
-    }));
 
+        document.querySelectorAll('.coin-balance-text').forEach(el => el.innerText = currentCoins);
+        document.querySelectorAll('.user-greeting-text').forEach(el => el.innerText = t('dashboard.greeting', { name: data.displayName }));
+        document.querySelectorAll('.user-email-text').forEach(el => el.innerText = data.email);
 
+        const isAdmin = data.role === 'admin' || data.role === 'super-admin' || SUPER_ADMIN_EMAILS.includes((data.email || '').toLowerCase());
+        const isSuperAdmin = data.role === 'super-admin' || SUPER_ADMIN_EMAILS.includes((data.email || '').toLowerCase());
+        window.__isAdmin = isAdmin;
+        window.__isSuperAdmin = isSuperAdmin;
+        updateBatchChannelNewBadge();
+
+        const adminProfileItem = document.getElementById('admin-dropdown-item-profile');
+        if (adminProfileItem) adminProfileItem.style.display = isAdmin ? 'flex' : 'none';
+        const adminDivider = document.getElementById('admin-dropdown-divider');
+        if (adminDivider) adminDivider.style.display = isAdmin ? 'block' : 'none';
+    };
+
+    applyProfileData(linkedProfile);
+    fbSub('userProfile', window.nhayApi.subscribeUserProfile(user.uid, applyProfileData));
 
     await refreshStarterTopupEligibility();
     renderPricing();
@@ -1842,12 +1627,8 @@ window.openBatchChannelModal = () => {
 window.showBuildChannel = showBuildChannel;
 
 function showAdminPanel() {
-    hideAllPages();
-    document.getElementById('admin-panel').style.display = 'block';
-    window.scrollTo(0, 0);
-    // [TỐI ƯU] Chỉ subscribe admin Firebase listener khi admin VÀO trang admin.
-    // Trước đây listener được tạo từ trong user-profile listener -> chạy sai chỗ.
-    if (window.__isAdmin) loadAdminPanel();
+    window.open('https://aquaai.vn/admin?app=nhay', '_blank', 'noopener');
+    showToast('Mở trang quản trị tập trung tại aquaai.vn/admin');
 }
 
 function showLanding() {
@@ -2403,59 +2184,12 @@ window.selectTopup = async (id) => {
         items: [{ item_id: selectedTopupPackage.id, item_name: selectedTopupPackage.name }]
     });
 
-    const { db, collection, addDoc, serverTimestamp, query, where, getDocs, updateDoc, doc } = window.firebase;
     let transferContent = "";
     const TOPUP_PREFIX = "NH"; // Prefix để Casso gateway route đúng web (Nhay Cloud)
-    
+
     try {
-        const q = query(
-            collection(db, "topups"),
-            where("userId", "==", currentUser.uid),
-            where("status", "==", "pending"),
-            where("packageName", "==", selectedTopupPackage.name)
-        );
-        
-        const snapshot = await getDocs(q);
-        
-        if (!snapshot.empty) {
-            const existingDocRef = snapshot.docs[0];
-            const existingDoc = existingDocRef.data();
-            transferContent = existingDoc.transferContent;
-            const guestLabel = userDisplayLabel(currentUser, window.__currentUserData);
-            const needsGuestLabel = !existingDoc.userName || existingDoc.userName === 'N/A' || existingDoc.userName === 'Khách';
-            if (needsGuestLabel) {
-                await updateDoc(existingDocRef.ref, {
-                    userName: guestLabel,
-                    userEmail: userEmailSafe(currentUser) || ''
-                });
-            }
-            // Nếu pending cũ thuộc format cũ (không có prefix) thì tạo mã mới để gateway route đúng.
-            if (!String(transferContent || '').toUpperCase().startsWith(TOPUP_PREFIX)) {
-                console.log("♻️ Pending topup cũ không đúng prefix, tạo mã mới:", transferContent);
-                const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
-                transferContent = `${TOPUP_PREFIX}${selectedTopupPackage.coins}${randomStr}`;
-            } else {
-                console.log("♻️ Tái sử dụng đơn nạp tiền cũ đang chờ:", transferContent);
-            }
-        } else {
-            const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
-            transferContent = `${TOPUP_PREFIX}${selectedTopupPackage.coins}${randomStr}`;
-            
-            await addDoc(collection(db, "topups"), {
-                userId: currentUser.uid,
-                userEmail: userEmailSafe(currentUser) || '',
-                userName: userDisplayLabel(currentUser, window.__currentUserData),
-                packageId: selectedTopupPackage.id,
-                packageName: selectedTopupPackage.name,
-                coins: selectedTopupPackage.coins,
-                amount: selectedTopupPackage.amount,
-                transferContent: transferContent,
-                status: "pending",
-                createdAt: serverTimestamp(),
-                isAutomated: true
-            });
-            console.log("📝 Đã tạo bản ghi nạp tiền mới:", transferContent);
-        }
+        const res = await window.nhayApi.createOrReusePendingTopup(currentUser, selectedTopupPackage, TOPUP_PREFIX);
+        transferContent = res.transferContent;
     } catch (err) {
         console.error("Lỗi khi kiểm tra/tạo bản ghi nạp tiền:", err);
         const randomStr = Math.random().toString(36).substring(2, 6).toUpperCase();
@@ -3676,7 +3410,6 @@ async function setupEventListeners() {
                 return;
             }
 
-            const { db, doc, collection, runTransaction, serverTimestamp } = window.firebase;
             const submitBtn = document.getElementById('order-submit-btn');
             const progressDiv = document.getElementById('upload-progress');
             if (!submitBtn || !progressDiv) {
@@ -3815,39 +3548,24 @@ async function setupEventListeners() {
                 if (mainTextInitial) mainTextInitial.innerText = t('common.loading');
                 progressDiv.style.display = 'block';
 
-                // 1. Check coins first (Transaction)
-                const userRef = doc(db, "users", currentUser.uid);
-                const cachedOrders = FB_CACHE.myOrders || [];
-                const userSnap = await runTransaction(db, async (transaction) => {
-                    const userDoc = await transaction.get(userRef);
-                    if (!userDoc.exists()) throw t('common.error');
+                // 1. Check coins first (Supabase fresh profile)
+                const userDataPre = await window.nhayApi.getUserProfile(currentUser.uid);
+                if (!userDataPre) throw t('common.error');
 
-                    const modelKey = modelKeySelected;
-                    const baseModel = localizedModel(modelKey) || localizedModel('quality15');
-                    let model = { ...baseModel };
+                const modelKey = modelKeySelected;
+                const baseModel = localizedModel(modelKey) || localizedModel('quality15');
+                let model = { ...baseModel };
 
-                    const userData = userDoc.data() || {};
-                    const promoCounts = readPromoCountsInTransaction(
-                        transaction, currentUser.uid, userData
-                    );
-                    const canUsePromo = promoCounts.totalCount < DAILY_PROMO_MAX_TOTAL
-                        && promoCounts.todayCount < DAILY_PROMO_PER_DAY;
-                    if (canUsePromo) {
-                        model = modelForDailyPromoOrder();
-                    } else if (modelIdOverride) {
-                        model.modelId = modelIdOverride;
-                    }
-                    if (canUsePromo) {
-                        console.log(`🎁 Ưu đãi ngày (tx): còn ${DAILY_PROMO_MAX_TOTAL - promoCounts.totalCount} lượt @ ${DAILY_PROMO_COST} coin`);
-                    }
+                const promoPre = getDailyPromoStatus(FB_CACHE.myOrders || [], userDataPre);
+                if (promoPre.canUsePromo) {
+                    model = modelForDailyPromoOrder();
+                } else if (modelIdOverride) {
+                    model.modelId = modelIdOverride;
+                }
 
-                    if ((userData.coins || 0) < model.cost) {
-                        throw t('modals.insufficient_coins_title');
-                    }
-                    return { currentCoins: userData.coins, model, serviceType };
-                });
-
-                const { model } = userSnap;
+                if ((userDataPre.coins || 0) < model.cost) {
+                    throw t('modals.insufficient_coins_title');
+                }
 
                 hideVideoTrimOverlay();
 
@@ -3885,84 +3603,56 @@ async function setupEventListeners() {
                             }
 
                             updateVideoTrimOverlay('modals.order_creating');
-                            const { orderId, remainingCoins } = await runTransaction(db, async (transaction) => {
-                                const userDoc = await transaction.get(userRef);
-                                if (!userDoc.exists()) throw t('common.error');
 
-                                const modelKey = modelKeySelected;
-                                const baseModel = localizedModel(modelKey) || localizedModel('quality15');
-                                let orderModel = { ...baseModel };
+                            const userDataLive = await window.nhayApi.getUserProfile(currentUser.uid);
+                            if (!userDataLive) throw t('common.error');
+                            const promoLive = getDailyPromoStatus(FB_CACHE.myOrders || [], userDataLive);
+                            let orderModel = { ...(localizedModel(modelKeySelected) || localizedModel('quality15')) };
+                            const isDailyPromo = promoLive.canUsePromo;
+                            if (isDailyPromo) {
+                                orderModel = modelForDailyPromoOrder();
+                            } else if (modelIdOverride) {
+                                orderModel.modelId = modelIdOverride;
+                            }
+                            const finalCost = isDailyPromo ? DAILY_PROMO_COST : orderModel.cost;
+                            const aspectRatioEl = document.querySelector('input[name="aspect-ratio"]:checked');
+                            const aspectRatio = aspectRatioEl ? aspectRatioEl.value : '16:9';
 
-                                const userData = userDoc.data() || {};
-                                const promoCounts = readPromoCountsInTransaction(
-                                    transaction, currentUser.uid, userData
+                            const orderPayload = {
+                                packageName: orderModel.name,
+                                modelId: String(orderModel.modelId || ''),
+                                serviceType: serviceType,
+                                serviceLabel: SERVICE_TYPE_MAP()[serviceType] || serviceType,
+                                characterImageLink: charUrl,
+                                referenceVideoLink: videoUrl,
+                                aspectRatio: aspectRatio,
+                                clientVersion: APP_CLIENT_VERSION,
+                                referer: 'web',
+                            };
+                            if (orderModel.renderProvider) orderPayload.renderProvider = orderModel.renderProvider;
+                            if (orderModel.vaeDurationSec) orderPayload.vaeDurationSec = orderModel.vaeDurationSec;
+                            if (orderModel.maxVideoSec) orderPayload.maxVideoSec = orderModel.maxVideoSec;
+                            if (orderModel.vaeResolution) orderPayload.vaeResolution = orderModel.vaeResolution;
+
+                            let orderId = '';
+                            let remainingCoins = userDataLive.coins;
+                            try {
+                                const rpcOut = await window.nhayApi.createOrderAtomic(
+                                    orderPayload,
+                                    finalCost,
+                                    isDailyPromo,
+                                    isDailyPromo ? getVnDateString() : null,
+                                    DAILY_PROMO_PER_DAY,
+                                    DAILY_PROMO_MAX_TOTAL
                                 );
-                                const canUsePromo = promoCounts.totalCount < DAILY_PROMO_MAX_TOTAL
-                                    && promoCounts.todayCount < DAILY_PROMO_PER_DAY;
-                                if (canUsePromo) {
-                                    orderModel = modelForDailyPromoOrder();
-                                } else if (modelIdOverride) {
-                                    orderModel.modelId = modelIdOverride;
-                                }
-                                const finalCost = canUsePromo ? DAILY_PROMO_COST : orderModel.cost;
-                                const isDailyPromo = canUsePromo;
-                                const currentCoins = userData.coins || 0;
-
-                                if (currentCoins < finalCost) {
-                                    throw t('modals.insufficient_coins_title');
-                                }
-
-                                const aspectRatioEl = document.querySelector('input[name="aspect-ratio"]:checked');
-                                const aspectRatio = aspectRatioEl ? aspectRatioEl.value : '16:9';
-                                const coinsAfter = currentCoins - finalCost;
-
-                                if (finalCost > 0) {
-                                    transaction.update(userRef, { coins: coinsAfter });
-                                }
-                                applyPromoUserDocUpdate(
-                                    transaction, userRef, promoCounts, isDailyPromo, userData
-                                );
-
-                                const orderPayload = {
-                                    userId: currentUser.uid,
-                                    userEmail: currentUser.email || '',
-                                    userName: currentUser.displayName || userDisplayLabel(currentUser),
-                                    packageName: orderModel.name,
-                                    modelId: orderModel.modelId,
-                                    serviceType: serviceType,
-                                    serviceLabel: SERVICE_TYPE_MAP()[serviceType] || serviceType,
-                                    costCoins: finalCost,
-                                    characterImageLink: charUrl,
-                                    referenceVideoLink: videoUrl,
-                                    aspectRatio: aspectRatio,
-                                    status: "pending",
-                                    resultLink: "",
-                                    adminNote: "",
-                                    clientVersion: APP_CLIENT_VERSION,
-                                    createdAt: serverTimestamp(),
-                                    updatedAt: serverTimestamp()
-                                };
-                                if (orderModel.renderProvider) {
-                                    orderPayload.renderProvider = orderModel.renderProvider;
-                                }
-                                if (orderModel.vaeDurationSec) {
-                                    orderPayload.vaeDurationSec = orderModel.vaeDurationSec;
-                                }
-                                if (orderModel.maxVideoSec) {
-                                    orderPayload.maxVideoSec = orderModel.maxVideoSec;
-                                }
-                                if (orderModel.vaeResolution) {
-                                    orderPayload.vaeResolution = orderModel.vaeResolution;
-                                }
-                                if (isDailyPromo) {
-                                    orderPayload.dailyPromo = true;
-                                    orderPayload.promoDate = getVnDateString();
-                                }
-
-                                const orderRef = doc(collection(db, "orders"));
-                                transaction.set(orderRef, orderPayload);
-                                return { orderId: orderRef.id, remainingCoins: coinsAfter };
-                            });
+                                orderId = rpcOut?.order_id || '';
+                                remainingCoins = rpcOut?.remaining_coins ?? remainingCoins;
+                            } catch (rpcErr) {
+                                const msg = String(rpcErr?.message || rpcErr || '');
+                                if (msg.includes('INSUFFICIENT_COINS')) throw t('modals.insufficient_coins_title');
+                                if (msg.includes('PROMO_QUOTA_EXCEEDED')) throw t('modals.promo1coin_daily_limit');
+                                throw rpcErr;
+                            }
 
                             showToast(t('common.toast_order_created'));
                             closeModal('order-modal');
@@ -4076,12 +3766,6 @@ function loadMyOrders() {
         return;
     }
 
-    const { db, collection, query, where, onSnapshot } = window.firebase;
-    const q = query(
-        collection(db, "orders"),
-        where("userId", "==", currentUser.uid)
-    );
-
     const grid = document.getElementById('my-orders-grid');
 
     if (grid) {
@@ -4096,34 +3780,25 @@ function loadMyOrders() {
         `).join('');
     }
 
-    let isFirstLoad = true;
-    fbSub('myOrders', onSnapshot(q, (snapshot) => {
-        // Toast khi có order thay đổi trạng thái
-        if (!isFirstLoad) {
-            snapshot.docChanges().forEach(change => {
-                if (change.type === "modified") {
-                    const data = change.doc.data();
-                    const orderId = change.doc.id.substring(change.doc.id.length - 6).toUpperCase();
-                    const statusVN = STATUS_MAP()[data.status] || data.status;
-                    if (data.status === 'completed') {
-                        showToast(t('notifications.order_completed', { id: orderId }));
-                    } else {
-                        showToast(t('notifications.order_status_changed', { id: orderId, status: statusVN }));
-                    }
+    fbSub('myOrders', window.nhayApi.subscribeMyOrders(currentUser.uid, (orders, changes) => {
+        (changes || []).forEach((change) => {
+            if (change.type === "modified" && change.doc) {
+                const data = change.doc;
+                const orderId = String(data.id || '').slice(-6).toUpperCase();
+                const statusVN = STATUS_MAP()[data.status] || data.status;
+                if (data.status === 'completed') {
+                    showToast(t('notifications.order_completed', { id: orderId }));
+                } else {
+                    showToast(t('notifications.order_status_changed', { id: orderId, status: statusVN }));
                 }
-            });
-        }
-        isFirstLoad = false;
+            }
+        });
 
-        // Cache snapshot data
-        FB_CACHE.myOrders = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-
-        orderCount = snapshot.size;
+        FB_CACHE.myOrders = orders || [];
+        orderCount = FB_CACHE.myOrders.length;
         const promo = getDailyPromoStatus(FB_CACHE.myOrders, FB_CACHE.userProfile);
         dailyPromoRemaining = promo.remainingToday;
-        console.log("🔍 loadMyOrders: orderCount =", orderCount, "dailyPromo remaining =", dailyPromoRemaining);
         updateFirstOrderUI();
-
         renderMyOrders();
     }));
 }
@@ -4275,11 +3950,6 @@ function loadMyTopups() {
         return;
     }
 
-    const { db, collection, query, where, onSnapshot } = window.firebase;
-    const q = query(
-        collection(db, "topups"),
-        where("userId", "==", currentUser.uid)
-    );
     const list = document.getElementById('my-topups-list');
     if (list) {
         list.innerHTML = Array(3).fill(0).map(() => `
@@ -4293,24 +3963,18 @@ function loadMyTopups() {
         `).join('');
     }
 
-    let isFirstLoadTopup = true;
-    fbSub('myTopups', onSnapshot(q, (snapshot) => {
-        // Toast khi có topup approved/rejected
-        if (!isFirstLoadTopup) {
-            snapshot.docChanges().forEach(change => {
-                if (change.type === "modified") {
-                    const data = change.doc.data();
-                    if (data.status === 'approved') {
-                        showToast(t('notifications.topup_approved', { pkg: data.packageName }));
-                    } else if (data.status === 'rejected') {
-                        showToast(t('notifications.topup_rejected', { pkg: data.packageName }));
-                    }
+    fbSub('myTopups', window.nhayApi.subscribeMyTopups(currentUser.uid, (rows, changes) => {
+        (changes || []).forEach((change) => {
+            if (change.type === "modified" && change.doc) {
+                const data = change.doc;
+                if (data.status === 'approved') {
+                    showToast(t('notifications.topup_approved', { pkg: data.packageName }));
+                } else if (data.status === 'rejected') {
+                    showToast(t('notifications.topup_rejected', { pkg: data.packageName }));
                 }
-            });
-        }
-        isFirstLoadTopup = false;
-
-        FB_CACHE.myTopups = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            }
+        });
+        FB_CACHE.myTopups = rows || [];
         renderMyTopups();
     }));
 }
@@ -4463,1531 +4127,16 @@ function checkMaintenance() {
 // Check every 30s so popup/block activates on time
 setInterval(checkMaintenance, 30000);
 
-// --- Admin Dashboard Logic ---
-window.switchAdminTab = (tabName) => {
-    document.querySelectorAll('.admin-tab-btn').forEach(btn => btn.classList.remove('active'));
-    document.querySelectorAll('.admin-tab-content').forEach(content => content.classList.remove('active'));
-
-    const btn = document.querySelector(`button[onclick*="switchAdminTab('${tabName}')"]`);
-    if (btn) btn.classList.add('active');
-    const contentEl = document.getElementById(`admin-tab-${tabName}`);
-    if (contentEl) contentEl.classList.add('active');
-
-    // [TỐI ƯU - MỨC 3] Chỉ subscribe đúng tab đang active. Tab khác -> unsub.
-    adminActiveTab = tabName;
-    refreshActiveAdminSubscription();
-};
-
-window.makeAdmin = async () => {
-    const email = document.getElementById('user-admin-email').value.trim();
-    if (!email) return showToast(t('admin.toast_email_required'));
-
-    const { db, collection, query, where, getDocs, updateDoc, doc } = window.firebase;
-    const q = query(collection(db, "users"), where("email", "==", email));
-    const querySnapshot = await getDocs(q);
-
-    if (querySnapshot.empty) return showToast(t('admin.toast_user_not_found'));
-
-    const userDoc = querySnapshot.docs[0];
-    await updateDoc(doc(db, "users", userDoc.id), { role: 'admin' });
-    showToast(t('admin.toast_admin_granted', { email }));
-    document.getElementById('user-admin-email').value = '';
-};
-
-// ----- USERS (Super-admin only tab) -----
-function subscribeAdminUsers() {
-    const { db, collection, onSnapshot, query, orderBy, limit } = window.firebase;
-
-    if (fbHas('adminUsers')) {
-        renderAdminUsers();
-        return;
-    }
-
-    const q = query(
-        collection(db, "users"),
-        orderBy("createdAt", "desc"),
-        limit(ADMIN_QUERY_LIMIT * 2) // users ít thay đổi, cho phép 200
-    );
-
-    fbSub('adminUsers', onSnapshot(q, (snapshot) => {
-        FB_CACHE.adminUsers = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        FB_CACHE.adminUsersTruncated = snapshot.size === ADMIN_QUERY_LIMIT * 2;
-        renderAdminUsers();
-    }));
-}
-
-function renderAdminUsers() {
-    const list = document.getElementById('admin-users-list');
-    if (!list) return;
-
-    const searchVal = document.getElementById('admin-search-input')?.value.toLowerCase() || "";
-
-    const hasFullCache = !!FB_CACHE.adminUsersFull;
-    const allDocs = (searchVal && hasFullCache)
-        ? FB_CACHE.adminUsersFull
-        : (FB_CACHE.adminUsers || []);
-
-    const filteredDocs = allDocs.filter(d => {
-        const text = `${d.displayName || ''} ${d.email || ''}`.toLowerCase();
-        return text.includes(searchVal);
-    });
-
-    // Empty state khi đang search + bị truncate -> mời user search rộng
-    if (filteredDocs.length === 0 && searchVal && FB_CACHE.adminUsersTruncated && !hasFullCache) {
-        list.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:2rem;">
-            <div style="opacity:0.7; margin-bottom: 1rem;">${t('admin.search_not_found_users', { query: searchVal, limit: ADMIN_QUERY_LIMIT * 2 })}</div>
-            <button class="btn-primary" onclick="window.fetchAllAdminCollection('users')" style="padding: 8px 16px;">${t('admin.search_full_btn')}</button>
-        </td></tr>`;
-        document.getElementById('admin-users-pagination')?.remove();
-        return;
-    }
-
-    const ITEMS_PER_PAGE = 10;
-    if (!window.currentAdminUserPage) window.currentAdminUserPage = 1;
-    const totalPages = Math.ceil(filteredDocs.length / ITEMS_PER_PAGE);
-
-    if (window.currentAdminUserPage > totalPages && totalPages > 0) {
-        window.currentAdminUserPage = totalPages;
-    }
-
-    const startIndex = (window.currentAdminUserPage - 1) * ITEMS_PER_PAGE;
-    const pageData = filteredDocs.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-
-    list.innerHTML = pageData.map(d => {
-        return `
-            <tr>
-                <td>
-                    <div style="font-weight:600;">${escapeHTML(d.displayName || t('common.guest'))}</div>
-                    <div style="font-size:0.75rem; opacity:0.6;">${escapeHTML(d.email || '')}</div>
-                </td>
-                <td>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <input type="number" value="${d.coins || 0}" 
-                               style="width: 80px; padding: 4px 8px; border-radius:4px; background:rgba(255,255,255,0.05); border:1px solid var(--glass-border); color:white;"
-                               id="user-coins-${d.id}">
-                        <button class="btn-primary" style="padding: 4px 8px; font-size:0.75rem;" 
-                                onclick="window.updateUserCoins('${d.id}')">${t('common.save')}</button>
-                    </div>
-                </td>
-                <td><span class="status-badge" style="background: ${d.role === 'admin' ? 'var(--primary)' : 'rgba(255,255,255,0.1)'}">${d.role || 'user'}</span></td>
-                <td>
-                    <div style="display:flex; gap:6px;">
-                        <button class="btn-secondary" style="padding: 4px 8px; font-size:0.75rem; white-space:nowrap;" onclick="window.makeAdminDirect('${d.id}', '${d.role}')">
-                            ${d.role === 'admin' ? t('admin.revoke_admin') : t('admin.make_admin')}
-                        </button>
-                        <button class="btn-secondary" style="padding: 4px 8px; font-size:0.75rem; color: #ff1744; border-color: rgba(255, 23, 68, 0.3);"
-                                onclick="window.deleteUserAdmin('${d.id}')">
-                            ${t('common.delete')}
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-
-    let paginationContainer = document.getElementById('admin-users-pagination');
-    if (!paginationContainer) {
-        paginationContainer = document.createElement('div');
-        paginationContainer.id = 'admin-users-pagination';
-        paginationContainer.style.display = 'flex';
-        paginationContainer.style.justifyContent = 'center';
-        paginationContainer.style.alignItems = 'center';
-        paginationContainer.style.gap = '15px';
-        paginationContainer.style.marginTop = '20px';
-        list.parentElement.parentElement.appendChild(paginationContainer);
-    }
-
-    let infoNote = '';
-    if (hasFullCache) {
-        infoNote = `<span style="font-size:0.7rem; color: #4ade80; margin-left:10px;">${t('admin.search_full_active', { count: FB_CACHE.adminUsersFull.length })}</span>`;
-    } else if (FB_CACHE.adminUsersTruncated) {
-        infoNote = `<span style="font-size:0.7rem; opacity:0.6; margin-left:10px;">${t('admin.search_truncated_hint', { limit: ADMIN_QUERY_LIMIT * 2 })}${searchVal ? ` — <a href="#" onclick="event.preventDefault(); window.fetchAllAdminCollection('users')" style="color:#ffde00;">${t('admin.search_full_btn')}</a>` : ''}</span>`;
-    }
-
-    if (totalPages > 1) {
-        paginationContainer.innerHTML = `
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminUserPage(${window.currentAdminUserPage - 1})" ${window.currentAdminUserPage === 1 ? 'disabled' : ''}>${t('common.pagination_prev')}</button>
-            <span>${t('common.pagination_page', { current: window.currentAdminUserPage, total: totalPages })}${infoNote}</span>
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminUserPage(${window.currentAdminUserPage + 1})" ${window.currentAdminUserPage === totalPages ? 'disabled' : ''}>${t('common.pagination_next')}</button>
-        `;
-    } else {
-        paginationContainer.innerHTML = infoNote;
-    }
-}
-
-// Public alias (giữ tương thích các nơi đang gọi)
-window.loadAdminUsers = () => {
-    if (!window.__isAdmin) return;
-    subscribeAdminUsers();
-};
-
-// [TỐI ƯU] Đổi trang -> chỉ render lại
-window.changeAdminUserPage = (newPage) => {
-    window.currentAdminUserPage = newPage;
-    renderAdminUsers();
-};
-
-// ----- BOTS (Admin tab) -----
-let _renderAdminBotsTimer = null;
-
-function scheduleRenderAdminBots() {
-    if (_renderAdminBotsTimer) clearTimeout(_renderAdminBotsTimer);
-    _renderAdminBotsTimer = setTimeout(() => {
-        _renderAdminBotsTimer = null;
-        renderAdminBots();
-    }, 400);
-}
-
-// Doc bots mà VPS dùng — admin đã có quyền ghi collection bots (không cần settings/render).
-const RENDER_PROVIDER_BOT_ID = 'mac_nhaycloud_bot';
-
-let adminActiveRenderProvider = 'xiaoyang';
-
-function normalizeRenderProvider(value) {
-    const p = (value || 'xiaoyang').toString().trim().toLowerCase();
-    return ['aidancing', 'xiaoyang', 'videoaieasy'].includes(p) ? p : 'xiaoyang';
-}
-
-function subscribeAdminRenderProvider() {
-    if (!window.__isAdmin) return;
-    if (fbHas('adminRenderProvider')) {
-        renderAdminRenderProviderUI();
-        return;
-    }
-    const { db, doc, onSnapshot } = window.firebase;
-    fbSub('adminRenderProvider', onSnapshot(doc(db, 'bots', RENDER_PROVIDER_BOT_ID), (snap) => {
-        const d = snap.exists() ? snap.data() : {};
-        adminActiveRenderProvider = normalizeRenderProvider(
-            d.activeRenderProvider || d.activeProvider
-        );
-        renderAdminRenderProviderUI();
-    }, (err) => {
-        console.error('Admin render provider error:', err);
-    }));
-}
-
-function renderAdminRenderProviderUI() {
-    const activeEl = document.getElementById('admin-render-provider-active');
-    const queueEl = document.getElementById('admin-render-provider-queue');
-    const btnAd = document.getElementById('admin-rp-aidancing');
-    const btnXy = document.getElementById('admin-rp-xiaoyang');
-    const btnVae = document.getElementById('admin-rp-videoaieasy');
-    const p = adminActiveRenderProvider;
-    if (activeEl) {
-        activeEl.textContent = p === 'videoaieasy'
-            ? t('admin.render_provider_active_vae')
-            : p === 'xiaoyang'
-                ? t('admin.render_provider_active_xy')
-                : t('admin.render_provider_active_ad');
-        activeEl.style.color = p === 'videoaieasy' ? '#fbbf24' : p === 'xiaoyang' ? '#a78bfa' : '#4ade80';
-    }
-    if (btnAd) btnAd.style.outline = p === 'aidancing' ? '2px solid #4ade80' : '';
-    if (btnXy) btnXy.style.outline = p === 'xiaoyang' ? '2px solid #a78bfa' : '';
-    if (btnVae) btnVae.style.outline = p === 'videoaieasy' ? '2px solid #fbbf24' : '';
-    if (queueEl) {
-        refreshRenderProviderQueueHint(queueEl);
-    }
-}
-
-async function refreshRenderProviderQueueHint(el) {
-    if (!window.__isAdmin || !el) return;
-    try {
-        const { db, collection, query, where, getDocs } = window.firebase;
-        const snap = await getDocs(query(collection(db, 'orders'), where('status', '==', 'processing')));
-        let ad = 0;
-        let xy = 0;
-        let vae = 0;
-        snap.forEach(d => {
-            const x = d.data();
-            let rp = x.renderProvider;
-            if (!rp) {
-                if (x.videoaieasyJobId) rp = 'videoaieasy';
-                else if (x.xiaoyangTaskId) rp = 'xiaoyang';
-                else rp = 'aidancing';
-            }
-            if (rp === 'videoaieasy') vae++;
-            else if (rp === 'xiaoyang') xy++;
-            else ad++;
-        });
-        el.textContent = t('admin.render_provider_processing', { ad, xy, vae });
-    } catch (e) {
-        el.textContent = '';
-    }
-}
-
-window.setRenderProvider = async (provider) => {
-    if (!window.__isAdmin) return;
-    provider = normalizeRenderProvider(provider);
-    const { db, doc, updateDoc, serverTimestamp } = window.firebase;
-    try {
-        await updateDoc(doc(db, 'bots', RENDER_PROVIDER_BOT_ID), {
-            activeRenderProvider: provider,
-            updatedAt: serverTimestamp(),
-            updatedBy: currentUser?.email || ''
-        });
-        showToast(provider === 'videoaieasy'
-            ? t('admin.render_provider_toast_vae')
-            : provider === 'xiaoyang'
-                ? t('admin.render_provider_toast_xy')
-                : t('admin.render_provider_toast_ad'));
-    } catch (e) {
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    }
-};
-
-function renderAdminEngineBalances() {
-    const box = document.getElementById('admin-engine-balances');
-    const updatedEl = document.getElementById('admin-engine-balances-updated');
-    if (!box) return;
-
-    const bot = (FB_CACHE.adminBots || []).find(b => b.id === RENDER_PROVIDER_BOT_ID)
-        || (FB_CACHE.adminBots || [])[0];
-    const data = bot && bot.engineBalances;
-    const updated = bot && (bot.engineBalancesUpdatedAt || bot.engineBalancesUpdated);
-
-    if (updatedEl) {
-        const dt = safeToDate(updated);
-        updatedEl.textContent = dt
-            ? t('admin.engine_balances_updated', {
-                time: dt.toLocaleString(currentLang === 'en' ? 'en-US' : 'vi-VN')
-            })
-            : '';
-    }
-
-    if (!data) {
-        box.innerHTML = `<span style="opacity:0.55;">${t('admin.engine_balances_empty')}</span>`;
-        return;
-    }
-
-    const fmtRow = (label, items, valueKey, unit) => {
-        if (!items || !items.length) {
-            return `<div style="margin-bottom:0.75rem;"><strong>${escapeHTML(label)}</strong><br><span style="opacity:0.55;">—</span></div>`;
-        }
-        const lines = items.map(r => {
-            if (r.error) {
-                return `<div>• ${escapeHTML(r.email)}: <span style="color:#ff6b6b;">${escapeHTML(String(r.error).slice(0, 80))}</span></div>`;
-            }
-            const val = r[valueKey];
-            const extra = valueKey === 'coins' && r.xu != null ? ` (${r.xu} xu)` : '';
-            return `<div>• ${escapeHTML(r.email)}: <strong>${val}</strong> ${unit}${extra}</div>`;
-        }).join('');
-        const total = (data.totals || {});
-        let totalLine = '';
-        if (valueKey === 'coins' && total.vaeCoins != null) {
-            totalLine = `<div style="margin-top:0.35rem; opacity:0.85;">→ ${t('admin.engine_balances_total')}: <strong>${total.vaeCoins}</strong> coins (${total.vaeXu} xu)</div>`;
-        } else if (valueKey === 'credits' && label.includes('API') && total.xiaoyangApiCredits != null) {
-            totalLine = `<div style="margin-top:0.35rem; opacity:0.85;">→ ${t('admin.engine_balances_total')}: <strong>${total.xiaoyangApiCredits}</strong> credits</div>`;
-        } else if (valueKey === 'credits' && total.xiaoyangWebCredits != null) {
-            totalLine = `<div style="margin-top:0.35rem; opacity:0.85;">→ ${t('admin.engine_balances_total')}: <strong>${total.xiaoyangWebCredits}</strong> credits</div>`;
-        }
-        return `<div style="margin-bottom:0.75rem;"><strong>${escapeHTML(label)}</strong>${lines}${totalLine}</div>`;
-    };
-
-    const ad = data.aidancing || {};
-    let adHtml;
-    if (ad.error) {
-        adHtml = `<div style="margin-bottom:0.25rem;"><strong>${t('admin.engine_balances_ad')}</strong><br><span style="color:#ff6b6b;">${escapeHTML(ad.error)}</span></div>`;
-    } else {
-        adHtml = `<div><strong>${t('admin.engine_balances_ad')}</strong><br>• ${escapeHTML(ad.email || '—')}: <strong>${ad.coins ?? '—'}</strong> coin</div>`;
-    }
-
-    box.innerHTML =
-        fmtRow(t('admin.engine_balances_vae'), data.vae, 'coins', 'coins') +
-        fmtRow(t('admin.engine_balances_xy'), data.xiaoyangWeb, 'credits', 'credits') +
-        (data.xiaoyangApi && data.xiaoyangApi.length
-            ? fmtRow(`${t('admin.engine_balances_xy')} (API)`, data.xiaoyangApi, 'credits', 'credits')
-            : '') +
-        adHtml;
-}
-
-function subscribeAdminBots() {
-    if (!window.__isAdmin) return;
-
-    subscribeAdminRenderProvider();
-
-    if (fbHas('adminBots')) {
-        renderAdminBots();
-        renderAdminEngineBalances();
-        return;
-    }
-
-    const { db, collection, onSnapshot } = window.firebase;
-    fbSub('adminBots', onSnapshot(collection(db, 'bots'), (snapshot) => {
-        FB_CACHE.adminBots = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        scheduleRenderAdminBots();
-        renderAdminEngineBalances();
-    }, (err) => {
-        console.error('Admin bots snapshot error:', err);
-        showToast(t('admin.toast_load_error', { msg: err.message }));
-    }));
-}
-
-function renderAdminBots() {
-    const list = document.getElementById('admin-bots-list');
-    if (!list) return;
-
-    const rows = (FB_CACHE.adminBots || []).slice().sort((a, b) => {
-        const ta = safeToDate(a.startedAt)?.getTime() || safeToDate(a.createdAt)?.getTime() || 0;
-        const tb = safeToDate(b.startedAt)?.getTime() || safeToDate(b.createdAt)?.getTime() || 0;
-        return tb - ta;
-    });
-
-    if (rows.length === 0) {
-        list.innerHTML = `<tr><td colspan="5" style="text-align:center; opacity:0.5; padding:2rem;">${t('admin.bots_empty')}</td></tr>`;
-        return;
-    }
-
-    list.innerHTML = rows.map(b => {
-        const started = safeToDate(b.startedAt) || safeToDate(b.createdAt);
-        const startedStr = started
-            ? started.toLocaleString(currentLang === 'en' ? 'en-US' : 'vi-VN')
-            : '—';
-        const enabled = !!b.enabled;
-        const runLabel = enabled ? t('admin.bots_running') : t('admin.bots_stopped');
-        const runColor = enabled ? '#27ae60' : '#c0392b';
-
-        return `
-            <tr>
-                <td>
-                    <div style="font-weight:700; font-family: monospace;">${escapeHTML(b.displayName || b.name || b.id)}</div>
-                    <small style="opacity:0.55;">ID: ${escapeHTML(b.id)}</small>
-                </td>
-                <td>
-                    <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
-                        <span style="color:${runColor}; font-weight:600; font-size:0.85rem;">${runLabel}</span>
-                        <button class="btn-secondary" style="padding:4px 12px; font-size:0.75rem; ${enabled ? 'background:#c0392b;' : 'background:#27ae60;'}"
-                            onclick='window.setBotEnabled(${JSON.stringify(b.id)}, ${!enabled})'>
-                            ${enabled ? t('admin.bots_btn_off') : t('admin.bots_btn_on')}
-                        </button>
-                    </div>
-                </td>
-                <td>${startedStr}</td>
-                <td><small style="opacity:0.7;">${escapeHTML(b.hostname || '—')}</small></td>
-                <td>
-                    <button type="button" class="btn-delete" style="padding: 6px 10px; background: rgba(255,59,48,0.1); border: 1px solid rgba(255,59,48,0.2); border-radius: 6px; cursor: pointer; color: #ff3b30; font-size: 0.75rem;"
-                        onclick='window.deleteBot(event, ${JSON.stringify(b.id)})' title="${t('admin.bots_btn_delete')}">
-                        ${t('admin.bots_btn_delete')}
-                    </button>
-                </td>
-            </tr>
-        `;
-    }).join('');
-}
-
-window.setBotEnabled = async (botId, enabled) => {
-    if (!window.__isAdmin) return;
-    const { db, doc, updateDoc, serverTimestamp } = window.firebase;
-    try {
-        await updateDoc(doc(db, 'bots', botId), {
-            enabled: !!enabled,
-            updatedAt: serverTimestamp(),
-            updatedBy: currentUser?.email || ''
-        });
-        showToast(enabled ? t('admin.bots_toast_on', { name: botId }) : t('admin.bots_toast_off', { name: botId }));
-    } catch (e) {
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    }
-};
-
-window.deleteBot = (event, botId) => {
-    event.stopPropagation();
-    event.preventDefault();
-    if (!window.__isAdmin) return;
-    window.niceConfirm({
-        title: t('modals.confirm_order_title') || 'Xác nhận',
-        message: t('admin.confirm_delete_bot', { name: botId }),
-        icon: '🗑️',
-        onConfirm: async () => {
-            const { db, doc, deleteDoc } = window.firebase;
-            try {
-                await deleteDoc(doc(db, 'bots', botId));
-                showToast(t('admin.toast_bot_deleted', { name: botId }));
-            } catch (e) {
-                console.error(e);
-                showToast(t('admin.toast_bot_delete_error', { msg: e.message }));
-            }
-        }
-    });
-};
-
-// ----- REFERRALS (Admin tab) -----
-function subscribeAdminReferrals() {
-    const { db, collection, onSnapshot, query, orderBy, limit } = window.firebase;
-
-    if (fbHas('adminReferrals')) {
-        enrichReferralReferrers()
-            .then(() => renderAdminReferrals())
-            .catch(() => renderAdminReferrals());
-        return;
-    }
-
-    const q = query(
-        collection(db, "referralEarnings"),
-        orderBy("createdAt", "desc"),
-        limit(ADMIN_QUERY_LIMIT * 2)
-    );
-
-    fbSub('adminReferrals', onSnapshot(q, async (snapshot) => {
-        FB_CACHE.adminReferrals = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        FB_CACHE.adminReferralsTruncated = snapshot.size === ADMIN_QUERY_LIMIT * 2;
-        try {
-            await enrichReferralReferrers();
-        } catch (e) {
-            console.warn('[Referral] enrichReferrers error:', e.message);
-        }
-        renderAdminReferrals();
-    }, (err) => {
-        console.error('Admin referrals snapshot error:', err);
-        showToast(t('admin.toast_load_error', { msg: err.message }));
-    }));
-}
-
-function renderAdminReferrals() {
-    const list = document.getElementById('admin-referrals-list');
-    const summaryEl = document.getElementById('admin-referral-summary');
-    if (!list) return;
-
-    const searchVal = document.getElementById('admin-search-input')?.value.toLowerCase() || '';
-    const allRows = FB_CACHE.adminReferrals || [];
-
-    const filtered = allRows.filter(d => {
-        const money = getReferralMoneyFields(d);
-        const ref = getReferrerDisplay(d);
-        const text = [
-            ref.name, ref.email, d.referrerId, d.referredUserName, d.referredUserEmail,
-            d.gateway, formatReferralMoney(money.commissionAmount, money.currency)
-        ].join(' ').toLowerCase();
-        return text.includes(searchVal);
-    });
-
-    // Summary grouped by referrer
-    const byReferrer = {};
-    filtered.forEach(d => {
-        const money = getReferralMoneyFields(d);
-        const ref = getReferrerDisplay(d);
-        const key = d.referrerId || 'unknown';
-        if (!byReferrer[key]) {
-            byReferrer[key] = {
-                referrerId: key,
-                referrerName: ref.name,
-                referrerEmail: ref.email,
-                vnd: 0,
-                usd: 0,
-                coins: 0,
-                count: 0
-            };
-        }
-        if (ref.name && ref.name !== '—' && byReferrer[key].referrerName === '—') {
-            byReferrer[key].referrerName = ref.name;
-        }
-        if (ref.email && !byReferrer[key].referrerEmail) {
-            byReferrer[key].referrerEmail = ref.email;
-        }
-        byReferrer[key].count += 1;
-        byReferrer[key].coins += d.commissionCoins || 0;
-        if (money.currency === 'USD' && money.commissionAmount) {
-            byReferrer[key].usd += money.commissionAmount;
-        } else if (money.commissionAmount) {
-            byReferrer[key].vnd += money.commissionAmount;
-        }
-    });
-
-    if (summaryEl) {
-        const summaryRows = Object.values(byReferrer).sort((a, b) => b.vnd - a.vnd);
-        if (summaryRows.length === 0) {
-            summaryEl.innerHTML = `<div style="opacity:0.5; padding:1rem;">${t('referral.empty')}</div>`;
-        } else {
-            summaryEl.innerHTML = `
-                <div style="overflow-x:auto;">
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>${t('admin.ref_col_referrer')}</th>
-                                <th>${t('admin.ref_col_total_vnd')}</th>
-                                <th>${t('admin.ref_col_total_usd')}</th>
-                                <th>${t('admin.ref_col_total_coins')}</th>
-                                <th>${t('admin.ref_col_count')}</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${summaryRows.map(r => `
-                                <tr>
-                                    <td>
-                                        <div style="font-weight:600;">${escapeHTML(r.referrerName)}</div>
-                                        <small style="opacity:0.6;">${escapeHTML(r.referrerEmail)}</small>
-                                    </td>
-                                    <td style="color:#ffde00; font-weight:700;">${formatReferralMoney(r.vnd, 'VND')}</td>
-                                    <td>${r.usd > 0 ? formatReferralMoney(r.usd, 'USD') : '—'}</td>
-                                    <td>+${r.coins} Coin</td>
-                                    <td>${r.count}</td>
-                                </tr>
-                            `).join('')}
-                        </tbody>
-                    </table>
-                </div>
-            `;
-        }
-    }
-
-    if (filtered.length === 0) {
-        list.innerHTML = `<tr><td colspan="6" style="text-align:center; opacity:0.5; padding:2rem;">${t('admin.search_no_results')}</td></tr>`;
-        document.getElementById('admin-referrals-pagination')?.remove();
-        return;
-    }
-
-    const ITEMS_PER_PAGE = 10;
-    if (!window.currentAdminReferralPage) window.currentAdminReferralPage = 1;
-    const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE);
-    if (window.currentAdminReferralPage > totalPages) window.currentAdminReferralPage = totalPages;
-
-    const startIndex = (window.currentAdminReferralPage - 1) * ITEMS_PER_PAGE;
-    const pageData = filtered.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-
-    list.innerHTML = pageData.map(d => {
-        const money = getReferralMoneyFields(d);
-        const ref = getReferrerDisplay(d);
-        const dateStr = safeToDate(d.createdAt)
-            ? safeToDate(d.createdAt).toLocaleString(currentLang === 'en' ? 'en-US' : 'vi-VN')
-            : '—';
-        return `
-            <tr>
-                <td>
-                    <div style="font-weight:600;">${escapeHTML(ref.name)}</div>
-                    <small style="opacity:0.6;">${escapeHTML(ref.email)}</small>
-                </td>
-                <td>
-                    <div>${escapeHTML(d.referredUserName || t('common.guest'))}</div>
-                    <small style="opacity:0.6;">${escapeHTML(d.referredUserEmail || '')}</small>
-                </td>
-                <td>
-                    <div>${formatReferralMoney(money.baseAmount, money.currency)}</div>
-                    <small style="opacity:0.55;">${d.baseCoins || 0} Coin</small>
-                </td>
-                <td style="color:#ffde00; font-weight:700;">
-                    <div>${formatReferralMoney(money.commissionAmount, money.currency)}</div>
-                    <small style="opacity:0.75;">+${d.commissionCoins || 0} Coin</small>
-                </td>
-                <td>${referralGatewayLabel(d.gateway)}</td>
-                <td>${dateStr}</td>
-            </tr>
-        `;
-    }).join('');
-
-    let paginationContainer = document.getElementById('admin-referrals-pagination');
-    if (!paginationContainer) {
-        paginationContainer = document.createElement('div');
-        paginationContainer.id = 'admin-referrals-pagination';
-        paginationContainer.style.display = 'flex';
-        paginationContainer.style.justifyContent = 'center';
-        paginationContainer.style.alignItems = 'center';
-        paginationContainer.style.gap = '15px';
-        paginationContainer.style.marginTop = '20px';
-        list.parentElement.parentElement.appendChild(paginationContainer);
-    }
-
-    if (totalPages > 1) {
-        paginationContainer.innerHTML = `
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminReferralPage(${window.currentAdminReferralPage - 1})" ${window.currentAdminReferralPage === 1 ? 'disabled' : ''}>${t('common.pagination_prev')}</button>
-            <span>${t('common.pagination_page', { current: window.currentAdminReferralPage, total: totalPages })}</span>
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminReferralPage(${window.currentAdminReferralPage + 1})" ${window.currentAdminReferralPage === totalPages ? 'disabled' : ''}>${t('common.pagination_next')}</button>
-        `;
-    } else {
-        paginationContainer.innerHTML = '';
-    }
-}
-
-window.changeAdminReferralPage = (newPage) => {
-    window.currentAdminReferralPage = newPage;
-    renderAdminReferrals();
-};
-
-window.updateUserCoins = async (userId) => {
-    const { db, doc, updateDoc } = window.firebase;
-    const input = document.getElementById(`user-coins-${userId}`);
-    const newAmount = parseInt(input.value);
-    
-    if (isNaN(newAmount)) return showToast(t('admin.toast_invalid_amount'));
-
-    try {
-        await updateDoc(doc(db, "users", userId), { coins: newAmount });
-        showToast(t('admin.toast_balance_updated'));
-    } catch (e) {
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    }
-};
-
-window.makeAdminDirect = async (userId, currentRole) => {
-    const { db, doc, updateDoc } = window.firebase;
-    const newRole = currentRole === 'admin' ? 'user' : 'admin';
-    try {
-        await updateDoc(doc(db, "users", userId), { role: newRole });
-        showToast(t('admin.toast_role_changed', { role: newRole }));
-    } catch (e) {
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    }
-};
-
-window.deleteUserAdmin = async (userId) => {
-    if (!confirm(t('admin.confirm_delete_user'))) return;
-    const { db, doc, deleteDoc } = window.firebase;
-    try {
-        await deleteDoc(doc(db, "users", userId));
-        showToast(t('admin.toast_user_deleted'));
-    } catch (e) {
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    }
-};
-
-const PURGE_INACTIVE_USER_DAYS = 3;
-const TOPUP_SUCCESS_STATUSES = ['approved', 'completed'];
-
-function isProtectedAdminUser(userData) {
-    if (!userData) return true;
-    const role = userData.role || 'user';
-    if (role === 'admin' || role === 'super-admin') return true;
-    const email = (userData.email || '').toLowerCase();
-    if (email && SUPER_ADMIN_EMAILS.includes(email)) return true;
-    return false;
-}
-
-async function collectToppedUpUserIds() {
-    const { db, collection, query, where, getDocs } = window.firebase;
-    const toppedUp = new Set();
-    for (const status of TOPUP_SUCCESS_STATUSES) {
-        const snap = await getDocs(query(collection(db, 'topups'), where('status', '==', status)));
-        snap.docs.forEach((docSnap) => {
-            const uid = docSnap.data()?.userId;
-            if (uid) toppedUp.add(uid);
-        });
-    }
-    return toppedUp;
-}
-
-async function fetchAllUsersForPurge() {
-    if (FB_CACHE.adminUsersFull?.length) return FB_CACHE.adminUsersFull;
-    const { db, collection, getDocs } = window.firebase;
-    const snap = await getDocs(collection(db, 'users'));
-    const users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    FB_CACHE.adminUsersFull = users;
-    FB_CACHE.adminUsersTruncated = false;
-    return users;
-}
-
-function listUsersEligibleForInactivePurge(allUsers, toppedUpUserIds) {
-    const cutoffMs = Date.now() - PURGE_INACTIVE_USER_DAYS * 24 * 60 * 60 * 1000;
-    const eligible = [];
-    for (const u of allUsers) {
-        if (isProtectedAdminUser(u)) continue;
-        if (toppedUpUserIds.has(u.id)) continue;
-        const createdMs = safeToDate(u.createdAt)?.getTime();
-        if (!createdMs || createdMs > cutoffMs) continue;
-        eligible.push(u);
-    }
-    return eligible;
-}
-
-window.purgeInactiveUsersAdmin = async () => {
-    if (!window.__isSuperAdmin) {
-        return showToast(t('admin.purge_inactive_users_denied'));
-    }
-    const btn = document.getElementById('purge-inactive-users-btn');
-    if (btn) btn.disabled = true;
-
-    try {
-        showToast(t('admin.purge_inactive_users_scanning'));
-        const [allUsers, toppedUpUserIds] = await Promise.all([
-            fetchAllUsersForPurge(),
-            collectToppedUpUserIds()
-        ]);
-        const toDelete = listUsersEligibleForInactivePurge(allUsers, toppedUpUserIds);
-
-        if (toDelete.length === 0) {
-            showToast(t('admin.purge_inactive_users_none'));
-            return;
-        }
-
-        const preview = toDelete.slice(0, 5).map((u) => {
-            const label = u.displayName || u.email || u.id.slice(0, 8);
-            return `• ${label}`;
-        }).join('\n');
-        const more = toDelete.length > 5 ? `\n… +${toDelete.length - 5}` : '';
-
-        window.niceConfirm({
-            title: t('admin.purge_inactive_users_confirm_title'),
-            message: t('admin.purge_inactive_users_confirm_msg', { count: toDelete.length, preview: preview + more }),
-            icon: '🗑️',
-            onConfirm: async () => {
-                const { db, doc, deleteDoc } = window.firebase;
-                let deleted = 0;
-                let failed = 0;
-                for (const u of toDelete) {
-                    try {
-                        await deleteDoc(doc(db, 'users', u.id));
-                        deleted++;
-                    } catch (e) {
-                        failed++;
-                        console.warn('[Purge] delete failed:', u.id, e);
-                    }
-                }
-                FB_CACHE.adminUsers = (FB_CACHE.adminUsers || []).filter((x) => !toDelete.some((d) => d.id === x.id));
-                if (FB_CACHE.adminUsersFull) {
-                    FB_CACHE.adminUsersFull = FB_CACHE.adminUsersFull.filter((x) => !toDelete.some((d) => d.id === x.id));
-                }
-                renderAdminUsers();
-                if (failed > 0) {
-                    showToast(t('admin.purge_inactive_users_partial', { deleted, failed }));
-                } else {
-                    showToast(t('admin.purge_inactive_users_done', { count: deleted }));
-                }
-            }
-        });
-    } catch (e) {
-        console.error('[Purge] scan failed:', e);
-        showToast(t('common.error_with_msg', { msg: e.message }));
-    } finally {
-        if (btn) btn.disabled = false;
-    }
-};
-
-window.approveTopup = async (topupId, userId, coins) => {
-    if (!confirm(t('admin.confirm_approve_topup', { coins }))) return;
-
-    const { db, doc, getDoc, runTransaction, serverTimestamp } = window.firebase;
-
-    // Snapshot topup data before mutation (used later for referral)
-    let topupSnapshot = null;
-    try {
-        const tSnap = await getDoc(doc(db, "topups", topupId));
-        if (tSnap.exists()) topupSnapshot = tSnap.data();
-    } catch (e) {
-        console.warn('Could not pre-read topup doc:', e.message);
-    }
-
-    try {
-        await runTransaction(db, async (transaction) => {
-            const userRef = doc(db, "users", userId);
-            const topupRef = doc(db, "topups", topupId);
-            const userSnap = await transaction.get(userRef);
-            if (!userSnap.exists()) throw "User không tồn tại!";
-
-            const newCoins = (userSnap.data().coins || 0) + coins;
-            transaction.update(userRef, { coins: newCoins, updatedAt: serverTimestamp() });
-            transaction.update(topupRef, { status: 'approved' });
-        });
-        showToast(t('admin.toast_topup_approved'));
-
-        // Affiliate / Referral - non-blocking, isolated
-        try {
-            await payReferralCommissionClient(topupId, userId, coins, 'admin', {
-                userEmail: topupSnapshot ? topupSnapshot.userEmail : '',
-                userName: topupSnapshot ? topupSnapshot.userName : '',
-                baseAmount: topupSnapshot ? topupSnapshot.amount : null,
-                currency: 'VND'
-            });
-        } catch (refErr) {
-            console.error('[Referral] Admin commission error (non-blocking):', refErr);
-            // Soft-fail; admin can still retry / inspect referralEarnings doc
-        }
-    } catch (e) {
-        console.error(e);
-        showToast(t('admin.toast_topup_approve_error'));
-    }
-};
-
-window.rejectTopup = async (topupId) => {
-    if (!confirm(t('admin.confirm_reject_topup'))) return;
-    const { db, doc, updateDoc } = window.firebase;
-    try {
-        await updateDoc(doc(db, "topups", topupId), { status: 'rejected' });
-        showToast(t('admin.toast_topup_rejected'));
-    } catch (e) {
-        showToast(t('admin.toast_update_error'));
-    }
-};
-
-let currentAdminOrderId = null;
-window.openAdminDetail = async (orderId) => {
-    currentAdminOrderId = orderId;
-    const { db, doc, getDoc } = window.firebase;
-    const snap = await getDoc(doc(db, "orders", orderId));
-    const d = snap.data();
-
-    const shortOrderId = snap.id.substring(snap.id.length - 6).toUpperCase();
-    document.getElementById('admin-order-details').innerHTML = `
-        <div class="admin-info-grid">
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_order_id')}</span>
-                <span class="info-value" style="font-family: monospace; font-weight: bold; color: var(--accent-primary);">#${shortOrderId}</span>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_customer')}</span>
-                <span class="info-value">${d.userName} (${d.userEmail})</span>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_package')}</span>
-                <span class="info-value">${d.packageName}</span>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_service_type')}</span>
-                <span class="info-value" style="color: var(--accent); font-weight: bold;">${SERVICE_TYPE_MAP()[d.serviceType] || d.serviceType}</span>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_aspect')}</span>
-                <span class="info-value">${d.aspectRatio || '16:9'}</span>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_char_image')}</span>
-                <div class="admin-preview-box" onclick="window.viewFullImage('${d.characterImageLink}')">
-                    <img src="${d.characterImageLink}">
-                    <div class="preview-overlay">${t('modals.preview_expand')}</div>
-                </div>
-                <button class="download-pill-btn image-btn" style="margin-top: 10px; width: fit-content;" onclick="window.downloadUrl(event, '${d.characterImageLink}')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                    ${t('admin.detail_download_char')}
-                </button>
-            </div>
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_ref_video')}</span>
-                <div class="admin-preview-box" onclick="window.open('${d.referenceVideoLink}', '_blank')">
-                    <video src="${d.referenceVideoLink}" muted loop onmouseover="this.play()" onmouseout="this.pause()"></video>
-                    <div class="preview-overlay">${t('admin.detail_view_video')}</div>
-                </div>
-                <button class="download-pill-btn video-btn" style="margin-top: 10px; width: fit-content;" onclick="window.downloadUrl(event, '${d.referenceVideoLink}')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    ${t('admin.detail_download_ref')}
-                </button>
-            </div>
-            ${d.resultLink ? `
-            <div class="info-item">
-                <span class="info-label">${t('admin.detail_result_video')}</span>
-                <div class="admin-preview-box" onclick="window.open('${d.resultLink}', '_blank')">
-                    <video src="${d.resultLink}" muted loop onmouseover="this.play()" onmouseout="this.pause()"></video>
-                    <div class="preview-overlay">${t('admin.detail_view_video')}</div>
-                </div>
-                <button class="download-pill-btn video-btn" style="margin-top: 10px; width: fit-content;" onclick="window.downloadUrl(event, '${d.resultLink}')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    ${t('admin.detail_download_result')}
-                </button>
-            </div>
-            ` : ''}
-        </div>
-    `;
-
-    document.getElementById('admin-status').value = d.status;
-    document.getElementById('admin-result-link').value = d.resultLink || "";
-    document.getElementById('admin-note').value = d.adminNote || "";
-
-    openModal('admin-detail-modal');
-};
-
-document.getElementById('admin-update-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const { db, doc, getDoc, updateDoc, serverTimestamp } = window.firebase;
-    const newStatus = document.getElementById('admin-status').value;
-    const resultLink = document.getElementById('admin-result-link').value;
-
-    try {
-        // 1. Update Firestore
-        await updateDoc(doc(db, "orders", currentAdminOrderId), {
-            status: newStatus,
-            resultLink: resultLink,
-            adminNote: document.getElementById('admin-note').value,
-            updatedAt: serverTimestamp()
-        });
-
-        showToast(t('admin.toast_order_updated'));
-        closeModal('admin-detail-modal');
-
-        // 2. If status is completed, send automated email
-        const snap = await getDoc(doc(db, "orders", currentAdminOrderId));
-        if (snap.exists()) {
-            const orderData = snap.data();
-            const shortId = currentAdminOrderId.substring(currentAdminOrderId.length - 6).toUpperCase();
-            
-            // Bắn email
-            if (newStatus === 'completed' && orderData.userEmail) {
-                sendCompletionEmail(currentAdminOrderId, orderData);
-            }
-
-            // Bắn Telegram thông báo trạng thái cập nhật thủ công
-            let teleMsg = '';
-            if (newStatus === 'processing') {
-                teleMsg = `⚙️ <b>ĐƠN HÀNG ĐANG XỬ LÝ (Mã #${shortId})</b>\n👤 Khách: ${escapeHTML(orderData.userName || 'Khách hàng')}\n📧 Email: ${escapeHTML(orderData.userEmail || 'N/A')}\n⏳ Trạng thái: Admin chuyển trạng thái sang xử lý.`;
-            } else if (newStatus === 'completed') {
-                teleMsg = `✅ <b>ĐƠN HÀNG HOÀN THÀNH (Mã #${shortId})</b>\n👤 Khách: ${escapeHTML(orderData.userName || 'Khách hàng')}\n📧 Email: ${escapeHTML(orderData.userEmail || 'N/A')}\n📹 Kết quả: <a href="${resultLink}">Xem kết quả</a>`;
-            } else if (newStatus === 'failed') {
-                teleMsg = `❌ <b>ĐƠN HÀNG THẤT BẠI (Mã #${shortId})</b>\n👤 Khách: ${escapeHTML(orderData.userName || 'Khách hàng')}\n📧 Email: ${escapeHTML(orderData.userEmail || 'N/A')}\n📝 Lý do: ${escapeHTML(document.getElementById('admin-note').value || 'Không hợp lệ')}`;
-            }
-            if (teleMsg) {
-                sendTelegramMessage(teleMsg);
-            }
-        }
-    } catch (error) {
-        console.error(error);
-        showToast(t('admin.toast_order_update_error'));
-    }
-});
-
-let currentTopupStatus = 'pending';
-let currentOrderStatus = 'pending';
-
-window.switchTopupSubTab = (status) => {
-    currentTopupStatus = status;
-    document.querySelectorAll('#admin-tab-topups .sub-tab-btn').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-status') === status);
-    });
-    window.currentAdminTopupPage = 1;
-    // Invalidate full cache vì status đã đổi (data set khác)
-    delete FB_CACHE.adminTopupsFull;
-    delete FB_CACHE.adminTopupsFullStatus;
-    // [TỐI ƯU] Đổi sub-tab -> chỉ subscribe lại topups (orders/users không động vào)
-    subscribeAdminTopups();
-};
-
-window.switchOrderSubTab = (status) => {
-    currentOrderStatus = status;
-    document.querySelectorAll('#admin-tab-orders .sub-tab-btn').forEach(btn => {
-        btn.classList.toggle('active', btn.getAttribute('data-status') === status);
-    });
-    window.currentAdminOrderPage = 1;
-    delete FB_CACHE.adminOrdersFull;
-    delete FB_CACHE.adminOrdersFullStatus;
-    subscribeAdminOrders();
-};
-
-window.deleteOrder = async (event, orderId) => {
-    event.stopPropagation();
-    if (!confirm(t('admin.confirm_delete_order'))) return;
-    const { db, doc, deleteDoc } = window.firebase;
-    try {
-        await deleteDoc(doc(db, "orders", orderId));
-        showToast(t('admin.toast_order_deleted'));
-    } catch (e) {
-        console.error(e);
-        showToast(t('admin.toast_order_delete_error'));
-    }
-};
-
-window.deleteTopup = async (event, topupId) => {
-    event.stopPropagation();
-    if (!confirm(t('admin.confirm_delete_topup'))) return;
-    const { db, doc, deleteDoc } = window.firebase;
-    try {
-        await deleteDoc(doc(db, "topups", topupId));
-        showToast(t('admin.toast_topup_deleted'));
-    } catch (e) {
-        console.error(e);
-        showToast(t('admin.toast_topup_delete_error'));
-    }
-};
-
-// =====================================================================
-// ADMIN PANEL — KIẾN TRÚC TỐI ƯU FIREBASE READS
-// =====================================================================
-// Trước đây loadAdminPanel() làm 2 việc cùng lúc và bị gọi loạn xạ:
-//   - Tạo onSnapshot mới cho TOPUPS + ORDERS (KHÔNG unsub cái cũ -> leak)
-//   - Render UI dựa trên search/pagination
-// Bị gọi từ: search keystroke (mỗi ký tự), sub-tab switch, đổi trang,
-// và TỆ NHẤT là từ user-profile listener (mỗi lần coin đổi).
-//
-// Giải pháp:
-//   1) Tách rõ "subscribe" vs "render". Subscribe gắn vào FB_LISTENERS registry.
-//   2) Search input -> debounce 300ms -> chỉ render lại từ cache, KHÔNG re-subscribe.
-//   3) Pagination -> chỉ render lại, KHÔNG re-subscribe.
-//   4) Switch sub-tab (đổi status filter) -> unsub cũ + sub query mới (vì where khác).
-//   5) Switch tab (orders/topups/users) -> unsub các tab khác (Mức 3: subscribe per active tab).
-//   6) Tất cả query admin có orderBy('createdAt','desc') + limit(100) (Mức 2).
-
-let adminActiveTab = 'orders';            // 'orders' | 'topups' | 'users' | 'referrals' | 'bots'
-let adminSubscribedOrderStatus = null;    // status đang sub cho orders
-let adminSubscribedTopupStatus = null;    // status đang sub cho topups
-let adminSearchDebounceTimer = null;
-const ADMIN_QUERY_LIMIT = 100;            // chỉ realtime-listen 100 doc mới nhất
-
-// =====================================================================
-// SEARCH IN FULL COLLECTION (one-shot, không listener)
-// =====================================================================
-// Default search chỉ tìm trong limit(100) realtime cache. Nếu admin cần tìm
-// đơn cũ hơn (ngoài top 100), bấm nút "Tìm trong toàn bộ" -> 1 lần getDocs
-// không limit, cache vào FB_CACHE.adminXxxFull, search trên đó.
-// Cache full bị huỷ khi đổi sub-tab (vì where status khác).
-window.fetchAllAdminCollection = async function (type) {
-    if (!window.__isAdmin) return;
-    const { db, collection, query, where, getDocs, orderBy } = window.firebase;
-
-    let q;
-    let cacheKey, statusKey, statusVal;
-
-    if (type === 'orders') {
-        statusVal = currentOrderStatus;
-        q = query(collection(db, 'orders'), where('status', '==', statusVal), orderBy('createdAt', 'desc'));
-        cacheKey = 'adminOrdersFull';
-        statusKey = 'adminOrdersFullStatus';
-    } else if (type === 'topups') {
-        statusVal = currentTopupStatus;
-        q = query(collection(db, 'topups'), where('status', '==', statusVal), orderBy('createdAt', 'desc'));
-        cacheKey = 'adminTopupsFull';
-        statusKey = 'adminTopupsFullStatus';
-    } else if (type === 'users') {
-        q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
-        cacheKey = 'adminUsersFull';
-        statusKey = null;
-    } else {
-        return;
-    }
-
-    showToast(t('admin.toast_loading_all'));
-    try {
-        const snapshot = await getDocs(q);
-        FB_CACHE[cacheKey] = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (statusKey) FB_CACHE[statusKey] = statusVal;
-
-        if (type === 'orders') renderAdminOrders();
-        else if (type === 'topups') renderAdminTopups();
-        else if (type === 'users') renderAdminUsers();
-
-        showToast(t('admin.toast_loaded_records', { count: snapshot.size }));
-    } catch (e) {
-        console.error('Fetch all error:', e);
-        showToast(t('admin.toast_load_error', { msg: e.message }));
-    }
-};
-
-function setupAdminSearchInputOnce() {
-    if (window.adminSearchInited) return;
-    const input = document.getElementById('admin-search-input');
-    if (!input) return;
-    input.addEventListener('input', () => {
-        // Debounce: gõ liền tù tì 5 ký tự chỉ render 1 lần
-        clearTimeout(adminSearchDebounceTimer);
-        adminSearchDebounceTimer = setTimeout(() => {
-            // Reset về trang 1 mỗi khi search đổi
-            window.currentAdminOrderPage = 1;
-            window.currentAdminTopupPage = 1;
-            window.currentAdminUserPage = 1;
-            window.currentAdminReferralPage = 1;
-            if (adminActiveTab === 'orders') renderAdminOrders();
-            else if (adminActiveTab === 'topups') renderAdminTopups();
-            else if (adminActiveTab === 'users') renderAdminUsers();
-            else if (adminActiveTab === 'referrals') renderAdminReferrals();
-            else if (adminActiveTab === 'bots') renderAdminBots();
-        }, 300);
-    });
-    window.adminSearchInited = true;
-}
-
-// Entry point chính: gọi khi admin VÀO trang admin panel (showAdminPanel)
-// hoặc khi cần re-load full panel (vd: sau xoá đơn).
+// --- Admin Dashboard Logic (Quản lý tập trung tại aquaai.vn/admin?app=nhay) ---
 function loadAdminPanel() {
-    console.log("Loading Admin Panel...");
-    if (!window.__isAdmin) return;
-    setupAdminSearchInputOnce();
-    refreshActiveAdminSubscription();
+    window.open('https://aquaai.vn/admin?app=nhay', '_blank', 'noopener');
 }
-
-// Đảm bảo CHỈ tab đang active có subscription. Các tab khác được unsub.
-function refreshActiveAdminSubscription() {
-    if (!window.__isAdmin) {
-        fbUnsub('adminOrders');
-        fbUnsub('adminTopups');
-        fbUnsub('adminUsers');
-        fbUnsub('adminReferrals');
-        fbUnsub('adminBots');
-        fbUnsub('adminRenderProvider');
-        return;
-    }
-
-    if (adminActiveTab === 'orders') {
-        fbUnsub('adminTopups');
-        fbUnsub('adminUsers');
-        fbUnsub('adminReferrals');
-        fbUnsub('adminBots');
-        fbUnsub('adminRenderProvider');
-        subscribeAdminOrders();
-    } else if (adminActiveTab === 'topups') {
-        fbUnsub('adminOrders');
-        fbUnsub('adminUsers');
-        fbUnsub('adminReferrals');
-        fbUnsub('adminBots');
-        fbUnsub('adminRenderProvider');
-        subscribeAdminTopups();
-    } else if (adminActiveTab === 'users') {
-        fbUnsub('adminOrders');
-        fbUnsub('adminTopups');
-        fbUnsub('adminReferrals');
-        fbUnsub('adminBots');
-        fbUnsub('adminRenderProvider');
-        subscribeAdminUsers();
-    } else if (adminActiveTab === 'referrals') {
-        fbUnsub('adminOrders');
-        fbUnsub('adminTopups');
-        fbUnsub('adminUsers');
-        fbUnsub('adminBots');
-        fbUnsub('adminRenderProvider');
-        subscribeAdminReferrals();
-    } else if (adminActiveTab === 'bots') {
-        fbUnsub('adminOrders');
-        fbUnsub('adminTopups');
-        fbUnsub('adminUsers');
-        fbUnsub('adminReferrals');
-        subscribeAdminBots();
-    }
-}
-
-// ----- TOPUPS -----
-function subscribeAdminTopups() {
-    const { db, collection, query, where, onSnapshot, orderBy, limit } = window.firebase;
-    const status = currentTopupStatus;
-
-    // Đã sub cho status này rồi -> chỉ render từ cache (zero read)
-    if (fbHas('adminTopups') && adminSubscribedTopupStatus === status) {
-        renderAdminTopups();
-        return;
-    }
-    adminSubscribedTopupStatus = status;
-
-    const q = query(
-        collection(db, "topups"),
-        where("status", "==", status),
-        orderBy("createdAt", "desc"),
-        limit(ADMIN_QUERY_LIMIT)
-    );
-    fbSub('adminTopups', onSnapshot(q, (snapshot) => {
-        FB_CACHE.adminTopups = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        FB_CACHE.adminTopupsTruncated = snapshot.size === ADMIN_QUERY_LIMIT;
-        renderAdminTopups();
-    }, (error) => {
-        console.error("Topups Snapshot Error:", error);
-        showToast(t('admin.toast_topups_load_error', { msg: error.message }));
-    }));
-}
-
-function renderAdminTopups() {
-    const list = document.getElementById('admin-topups-list');
-    if (!list) return;
-
-    const searchVal = document.getElementById('admin-search-input')?.value.toLowerCase() || "";
-
-    // Nếu user đã bấm "Tìm trong toàn bộ" cho status hiện tại -> dùng full cache
-    const hasFullCache = !!FB_CACHE.adminTopupsFull && FB_CACHE.adminTopupsFullStatus === currentTopupStatus;
-    const allDocs = (searchVal && hasFullCache)
-        ? FB_CACHE.adminTopupsFull
-        : (FB_CACHE.adminTopups || []);
-
-    if (allDocs.length === 0) {
-        list.innerHTML = `<tr><td colspan="5" style="text-align:center; opacity:0.5; padding:2rem;">${t('status.empty_topups_msg')}</td></tr>`;
-        document.getElementById('admin-topups-pagination')?.remove();
-        return;
-    }
-
-    const filteredDocs = allDocs.filter(d => {
-        const text = `${d.userName} ${d.userEmail} ${d.userId} ${d.transferContent} ${d.packageName}`.toLowerCase();
-        return text.includes(searchVal);
-    });
-
-    if (filteredDocs.length === 0) {
-        // Nếu đang search + data đã bị truncate + chưa load full -> mời user bấm tìm rộng
-        if (searchVal && FB_CACHE.adminTopupsTruncated && !hasFullCache) {
-            list.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:2rem;">
-                <div style="opacity:0.7; margin-bottom: 1rem;">${t('admin.search_not_found_topups', { query: searchVal, limit: ADMIN_QUERY_LIMIT })}</div>
-                <button class="btn-primary" onclick="window.fetchAllAdminCollection('topups')" style="padding: 8px 16px;">${t('admin.search_full_btn')}</button>
-            </td></tr>`;
-        } else {
-            list.innerHTML = `<tr><td colspan="5" style="text-align:center; opacity:0.5; padding:2rem;">${t('admin.search_no_results')}</td></tr>`;
-        }
-        document.getElementById('admin-topups-pagination')?.remove();
-        return;
-    }
-
-    // Group by User (sort users by their latest request)
-    const userLatestTime = {};
-    filteredDocs.forEach(d => {
-        const time = d.createdAt?.toMillis ? d.createdAt.toMillis() : (d.createdAt || 0);
-        if (!userLatestTime[d.userId] || time > userLatestTime[d.userId]) {
-            userLatestTime[d.userId] = time;
-        }
-    });
-
-    const dataList = [...filteredDocs].sort((a, b) => {
-        if (a.userId !== b.userId) {
-            return userLatestTime[b.userId] - userLatestTime[a.userId];
-        }
-        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : (a.createdAt || 0);
-        const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : (b.createdAt || 0);
-        return timeB - timeA;
-    });
-
-    const ITEMS_PER_PAGE = 10;
-    if (!window.currentAdminTopupPage) window.currentAdminTopupPage = 1;
-    const totalPages = Math.ceil(dataList.length / ITEMS_PER_PAGE);
-
-    if (window.currentAdminTopupPage > totalPages && totalPages > 0) {
-        window.currentAdminTopupPage = totalPages;
-    }
-
-    const startIndex = (window.currentAdminTopupPage - 1) * ITEMS_PER_PAGE;
-    const pageData = dataList.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-
-    let lastUserId = null;
-    let groupColor = 'transparent';
-    const groupColors = ['rgba(255, 255, 255, 0.03)', 'transparent'];
-    let colorIdx = 0;
-
-    list.innerHTML = pageData.map(d => {
-        if (d.userId !== lastUserId) {
-            groupColor = groupColors[colorIdx % 2];
-            colorIdx++;
-            lastUserId = d.userId;
-        }
-        const safeUrl = d.proofLink ? d.proofLink.replace(/'/g, "\\'") : '';
-        const createdDateObj = safeToDate(d.createdAt);
-        const dateStr = createdDateObj ? createdDateObj.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
-        const customerCell = formatAdminTopupCustomerCell(d);
-        return `
-            <tr style="background: ${groupColor}; transition: background 0.3s ease;">
-                <td>
-                    <div>${customerCell.title}</div>
-                    ${customerCell.subline}
-                    ${dateStr ? `<div style="font-size:0.7rem; color:#9ca3af; margin-top:2px;">🕐 ${dateStr}</div>` : ''}
-                </td>
-                <td>${escapeHTML(d.packageName) || ''}<br><strong>${d.amount ? d.amount.toLocaleString() : 0}đ</strong></td>
-                <td style="color: #ffde00; font-weight: 700;">${escapeHTML(d.transferContent) || ''}</td>
-                <td>
-                    <div class="proof-thumbnail" style="width: 50px; height: 50px; border-radius: 4px; overflow: hidden; border: 1px solid var(--glass-border); cursor: pointer;" onclick="window.viewFullImage('${safeUrl}')">
-                        <img src="${d.proofLink}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='https://via.placeholder.com/50?text=Lỗi'">
-                    </div>
-                </td>
-                <td>
-                    <div style="display: flex; gap: 4px; align-items: center;">
-                        ${currentTopupStatus === 'pending' ? `
-                            <button class="btn-primary" style="padding: 4px 8px; font-size:0.75rem; background: #27ae60;" onclick="window.approveTopup('${d.id}', '${d.userId}', ${d.coins})">${t('admin.approve_btn')}</button>
-                            <button class="btn-secondary" style="padding: 4px 8px; font-size:0.75rem; background: #c0392b;" onclick="window.rejectTopup('${d.id}')">${t('admin.reject_btn')}</button>
-                        ` : `
-                            <span class="status-badge status-${d.status}">${STATUS_MAP()[d.status] || d.status}</span>
-                        `}
-                        <button class="btn-delete" style="padding: 6px; background: rgba(255,59,48,0.1); border: 1px solid rgba(255,59,48,0.2); border-radius: 6px; cursor: pointer; color: #ff3b30;" onclick="window.deleteTopup(event, '${d.id}')" title="${t('common.delete')}">
-                            <svg style="width:14px; height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-
-    // Pagination Controls
-    let paginationContainer = document.getElementById('admin-topups-pagination');
-    if (!paginationContainer) {
-        paginationContainer = document.createElement('div');
-        paginationContainer.id = 'admin-topups-pagination';
-        paginationContainer.style.display = 'flex';
-        paginationContainer.style.justifyContent = 'center';
-        paginationContainer.style.alignItems = 'center';
-        paginationContainer.style.gap = '15px';
-        paginationContainer.style.marginTop = '20px';
-        list.parentElement.parentElement.appendChild(paginationContainer);
-    }
-
-    // Note + nút "Tìm trong toàn bộ" khi đang search và data bị truncate
-    let infoNote = '';
-    if (hasFullCache) {
-        infoNote = `<span style="font-size:0.7rem; color: #4ade80; margin-left:10px;">${t('admin.search_full_active', { count: FB_CACHE.adminTopupsFull.length })}</span>`;
-    } else if (FB_CACHE.adminTopupsTruncated) {
-        infoNote = `<span style="font-size:0.7rem; opacity:0.6; margin-left:10px;">${t('admin.search_truncated_hint', { limit: ADMIN_QUERY_LIMIT })}${searchVal ? ` — <a href="#" onclick="event.preventDefault(); window.fetchAllAdminCollection('topups')" style="color:#ffde00;">${t('admin.search_full_btn')}</a>` : ''}</span>`;
-    }
-
-    if (totalPages > 1) {
-        paginationContainer.innerHTML = `
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminTopupPage(${window.currentAdminTopupPage - 1})" ${window.currentAdminTopupPage === 1 ? 'disabled' : ''}>${t('common.pagination_prev')}</button>
-            <span>${t('common.pagination_page', { current: window.currentAdminTopupPage, total: totalPages })}${infoNote}</span>
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminTopupPage(${window.currentAdminTopupPage + 1})" ${window.currentAdminTopupPage === totalPages ? 'disabled' : ''}>${t('common.pagination_next')}</button>
-        `;
-    } else {
-        paginationContainer.innerHTML = infoNote;
-    }
-}
-
-// ----- ORDERS -----
-function subscribeAdminOrders() {
-    const { db, collection, query, where, onSnapshot, orderBy, limit } = window.firebase;
-    const status = currentOrderStatus;
-
-    if (fbHas('adminOrders') && adminSubscribedOrderStatus === status) {
-        renderAdminOrders();
-        return;
-    }
-    adminSubscribedOrderStatus = status;
-
-    const q = query(
-        collection(db, "orders"),
-        where("status", "==", status),
-        orderBy("createdAt", "desc"),
-        limit(ADMIN_QUERY_LIMIT)
-    );
-    fbSub('adminOrders', onSnapshot(q, (snapshot) => {
-        FB_CACHE.adminOrders = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        FB_CACHE.adminOrdersTruncated = snapshot.size === ADMIN_QUERY_LIMIT;
-        renderAdminOrders();
-    }, (error) => {
-        console.error("Orders Snapshot Error:", error);
-        showToast(t('admin.toast_orders_load_error', { msg: error.message }));
-    }));
-}
-
-function renderAdminOrders() {
-    const list = document.getElementById('admin-orders-list');
-    if (!list) return;
-
-    const searchVal = document.getElementById('admin-search-input')?.value.toLowerCase() || "";
-
-    // Nếu user đã bấm "Tìm trong toàn bộ" cho status hiện tại -> dùng full cache
-    const hasFullCache = !!FB_CACHE.adminOrdersFull && FB_CACHE.adminOrdersFullStatus === currentOrderStatus;
-    const allDocs = (searchVal && hasFullCache)
-        ? FB_CACHE.adminOrdersFull
-        : (FB_CACHE.adminOrders || []);
-
-    if (allDocs.length === 0) {
-        list.innerHTML = `<tr><td colspan="5" style="text-align:center; opacity:0.5; padding:2rem;">${t('status.empty_orders_msg')}</td></tr>`;
-        document.getElementById('admin-orders-pagination')?.remove();
-        return;
-    }
-
-    const filteredDocs = allDocs.filter(d => {
-        const orderId = d.id.substring(d.id.length - 6).toUpperCase();
-        const text = `${orderId} ${d.userName} ${d.userEmail} ${d.packageName} ${d.serviceType}`.toLowerCase();
-        return text.includes(searchVal);
-    });
-
-    if (filteredDocs.length === 0) {
-        if (searchVal && FB_CACHE.adminOrdersTruncated && !hasFullCache) {
-            list.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:2rem;">
-                <div style="opacity:0.7; margin-bottom: 1rem;">${t('admin.search_not_found_orders', { query: searchVal, limit: ADMIN_QUERY_LIMIT })}</div>
-                <button class="btn-primary" onclick="window.fetchAllAdminCollection('orders')" style="padding: 8px 16px;">${t('admin.search_full_btn')}</button>
-            </td></tr>`;
-        } else {
-            list.innerHTML = `<tr><td colspan="6" style="text-align:center; opacity:0.5; padding:2rem;">${t('admin.search_no_results')}</td></tr>`;
-        }
-        document.getElementById('admin-orders-pagination')?.remove();
-        return;
-    }
-
-    // Group by User (sort users by their latest request)
-    const userLatestTime = {};
-    filteredDocs.forEach(d => {
-        const time = d.createdAt?.toMillis ? d.createdAt.toMillis() : (d.createdAt || 0);
-        if (!userLatestTime[d.userId] || time > userLatestTime[d.userId]) {
-            userLatestTime[d.userId] = time;
-        }
-    });
-
-    const dataList = [...filteredDocs].sort((a, b) => {
-        if (a.userId !== b.userId) {
-            return userLatestTime[b.userId] - userLatestTime[a.userId];
-        }
-        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : (a.createdAt || 0);
-        const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : (b.createdAt || 0);
-        return timeB - timeA;
-    });
-
-    const ITEMS_PER_PAGE = 10;
-    if (!window.currentAdminOrderPage) window.currentAdminOrderPage = 1;
-    const totalPages = Math.ceil(dataList.length / ITEMS_PER_PAGE);
-
-    if (window.currentAdminOrderPage > totalPages && totalPages > 0) {
-        window.currentAdminOrderPage = totalPages;
-    }
-
-    const startIndex = (window.currentAdminOrderPage - 1) * ITEMS_PER_PAGE;
-    const pageData = dataList.slice(startIndex, startIndex + ITEMS_PER_PAGE);
-
-    let lastUserId = null;
-    let groupColor = 'transparent';
-    const groupColors = ['rgba(255, 255, 255, 0.03)', 'transparent'];
-    let colorIdx = 0;
-
-    list.innerHTML = pageData.map(d => {
-        if (d.userId !== lastUserId) {
-            groupColor = groupColors[colorIdx % 2];
-            colorIdx++;
-            lastUserId = d.userId;
-        }
-        const orderId = d.id.substring(d.id.length - 6).toUpperCase();
-        const createdDateObj = safeToDate(d.createdAt);
-        const dateStr = createdDateObj ? createdDateObj.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
-        return `
-            <tr style="background: ${groupColor}; transition: background 0.3s ease;">
-                <td style="font-family: monospace; font-weight: bold; color: var(--accent-primary);">
-                    #${orderId}
-                    ${dateStr ? `<div style="font-size:0.7rem; color:#9ca3af; font-weight:normal; margin-top:4px;">🕐 ${dateStr}</div>` : ''}
-                </td>
-                <td>${escapeHTML(d.userName) || t('common.guest')}<br><small>${escapeHTML(d.userEmail) || ''}</small></td>
-                <td>${escapeHTML(d.packageName) || ''} (${SERVICE_TYPE_MAP()[d.serviceType] || d.serviceType})</td>
-                <td>${t('common.coin_amount', { count: d.costCoins || 0 })}</td>
-                <td>
-                    <div style="display: flex; gap: 6px; align-items: center;">
-                        <button class="btn-secondary" style="padding:4px 8px; font-size:0.75rem;" onclick="window.openAdminDetail('${d.id}')">${t('admin.update_btn')}</button>
-                        <button class="download-pill-btn image-btn" style="padding: 4px; border-radius: 6px;" title="${t('admin.download_image_title')}" onclick="window.downloadUrl(event, '${d.characterImageLink}')">
-                            <svg style="width:14px;height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><polyline points="21 15 16 10 5 21"></polyline></svg>
-                        </button>
-                        <button class="download-pill-btn video-btn" style="padding: 4px; border-radius: 6px;" title="${t('admin.download_ref_title')}" onclick="window.downloadUrl(event, '${d.referenceVideoLink}')">
-                            <svg style="width:14px;height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline></svg>
-                        </button>
-                        <button class="btn-delete" style="padding: 6px; background: rgba(255,59,48,0.1); border: 1px solid rgba(255,59,48,0.2); border-radius: 6px; cursor: pointer; color: #ff3b30;" onclick="window.deleteOrder(event, '${d.id}')" title="${t('admin.delete_order_title')}">
-                            <svg style="width:14px; height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join('');
-
-    // Pagination Controls
-    let paginationContainer = document.getElementById('admin-orders-pagination');
-    if (!paginationContainer) {
-        paginationContainer = document.createElement('div');
-        paginationContainer.id = 'admin-orders-pagination';
-        paginationContainer.style.display = 'flex';
-        paginationContainer.style.justifyContent = 'center';
-        paginationContainer.style.alignItems = 'center';
-        paginationContainer.style.gap = '15px';
-        paginationContainer.style.marginTop = '20px';
-        list.parentElement.parentElement.appendChild(paginationContainer);
-    }
-
-    let infoNote = '';
-    if (hasFullCache) {
-        infoNote = `<span style="font-size:0.7rem; color: #4ade80; margin-left:10px;">${t('admin.search_full_active', { count: FB_CACHE.adminOrdersFull.length })}</span>`;
-    } else if (FB_CACHE.adminOrdersTruncated) {
-        infoNote = `<span style="font-size:0.7rem; opacity:0.6; margin-left:10px;">${t('admin.search_truncated_hint', { limit: ADMIN_QUERY_LIMIT })}${searchVal ? ` — <a href="#" onclick="event.preventDefault(); window.fetchAllAdminCollection('orders')" style="color:#ffde00;">${t('admin.search_full_btn')}</a>` : ''}</span>`;
-    }
-
-    if (totalPages > 1) {
-        paginationContainer.innerHTML = `
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminOrderPage(${window.currentAdminOrderPage - 1})" ${window.currentAdminOrderPage === 1 ? 'disabled' : ''}>${t('common.pagination_prev')}</button>
-            <span>${t('common.pagination_page', { current: window.currentAdminOrderPage, total: totalPages })}${infoNote}</span>
-            <button class="btn-secondary" style="padding: 6px 12px;" onclick="window.changeAdminOrderPage(${window.currentAdminOrderPage + 1})" ${window.currentAdminOrderPage === totalPages ? 'disabled' : ''}>${t('common.pagination_next')}</button>
-        `;
-    } else {
-        paginationContainer.innerHTML = infoNote;
-    }
-}
-
-// [TỐI ƯU] Đổi trang -> chỉ render lại từ cache, KHÔNG re-subscribe
-window.changeAdminOrderPage = (newPage) => {
-    window.currentAdminOrderPage = newPage;
-    renderAdminOrders();
-};
-
-window.changeAdminTopupPage = (newPage) => {
-    window.currentAdminTopupPage = newPage;
-    renderAdminTopups();
-};
+window.switchAdminTab = () => loadAdminPanel();
 
 window.openUserOrderDetail = async (orderId) => {
-    const { db, doc, getDoc } = window.firebase;
-    const snap = await getDoc(doc(db, "orders", orderId));
-    if (!snap.exists()) return;
-    const d = snap.data();
-    const shortId = snap.id.substring(snap.id.length - 6).toUpperCase();
+    const d = await window.nhayApi.getOrderById(orderId);
+    if (!d) return;
+    const shortId = String(d.id || orderId).slice(-6).toUpperCase();
     const statusLabel = STATUS_MAP()[d.status] || d.status;
 
     // Timeline Steps logic
@@ -6146,13 +4295,9 @@ function scrollToHow() {
 window.scrollToPricing = scrollToPricing;
 window.scrollToHow = scrollToHow;
 
-// --- Google Analytics / Firebase Tracking Helper ---
-function trackAnalyticsEvent(eventName, params = {}) {
-    const { analytics, logEvent } = window.firebase;
-    if (analytics) {
-        logEvent(analytics, eventName, params);
-        console.log(`📊 Firebase Analytics: ${eventName}`, params);
-    }
+// --- Analytics Helper (Meta Pixel & TikTok Pixel fire directly via trackMetaEvent / ttq) ---
+function trackAnalyticsEvent(_eventName, _params = {}) {
+    // No-op: Firebase Analytics removed; Meta Pixel & TikTok Pixel are unaffected.
 }
 
 async function sendTelegramMessage(text) {
@@ -6350,59 +4495,6 @@ function getReferrerDisplay(record) {
     return { name: displayName, email };
 }
 
-async function enrichReferralReferrers() {
-    const rows = FB_CACHE.adminReferrals || [];
-    if (!rows.length || !window.__isAdmin) return false;
-
-    if (!FB_CACHE.referrerProfiles) FB_CACHE.referrerProfiles = {};
-
-    const needFetch = [...new Set(
-        rows
-            .filter(r => r.referrerId && (
-                !r.referrerName || r.referrerName === 'N/A' || !r.referrerEmail
-            ) && !FB_CACHE.referrerProfiles[r.referrerId])
-            .map(r => r.referrerId)
-    )];
-
-    if (needFetch.length === 0) return false;
-
-    const { db, doc, getDoc } = window.firebase;
-    await Promise.all(needFetch.map(async (uid) => {
-        try {
-            const snap = await getDoc(doc(db, 'users', uid));
-            if (snap.exists()) {
-                const data = snap.data();
-                FB_CACHE.referrerProfiles[uid] = {
-                    referrerName: data.displayName || (data.email ? data.email.split('@')[0] : uid.slice(0, 10)),
-                    referrerEmail: data.email || ''
-                };
-            } else {
-                FB_CACHE.referrerProfiles[uid] = {
-                    referrerName: `${uid.slice(0, 10)}…`,
-                    referrerEmail: ''
-                };
-            }
-        } catch (e) {
-            console.warn('[Referral] enrich referrer failed:', uid, e.message);
-            FB_CACHE.referrerProfiles[uid] = {
-                referrerName: `${uid.slice(0, 10)}…`,
-                referrerEmail: ''
-            };
-        }
-    }));
-
-    FB_CACHE.adminReferrals = rows.map(r => {
-        const profile = r.referrerId ? FB_CACHE.referrerProfiles[r.referrerId] : null;
-        if (!profile) return r;
-        return {
-            ...r,
-            referrerName: (r.referrerName && r.referrerName !== 'N/A') ? r.referrerName : profile.referrerName,
-            referrerEmail: r.referrerEmail || profile.referrerEmail
-        };
-    });
-    return true;
-}
-
 function formatReferralMoney(amount, currency) {
     if (amount == null || amount === '' || isNaN(Number(amount))) return '—';
     const n = Number(amount);
@@ -6429,40 +4521,8 @@ function generateReferralCode() {
     return out;
 }
 
-async function ensureReferralCode(uid) {
-    const { db, doc, getDoc, setDoc, updateDoc, serverTimestamp } = window.firebase;
-    const userRef = doc(db, "users", uid);
-    const userSnap = await getDoc(userRef);
-    if (!userSnap.exists()) throw new Error('User doc not found');
-
-    const existing = userSnap.data().referralCode;
-    if (existing && /^[A-Z0-9]{6,12}$/.test(existing)) {
-        // Verify the mapping doc still exists (might be missing for legacy code path)
-        try {
-            const mapSnap = await getDoc(doc(db, "referralCodes", existing));
-            if (!mapSnap.exists()) {
-                await setDoc(doc(db, "referralCodes", existing), {
-                    uid: uid,
-                    createdAt: serverTimestamp()
-                });
-            }
-        } catch (e) {
-            console.warn('[Referral] Could not verify mapping doc:', e.message);
-        }
-        return existing;
-    }
-
-    for (let attempt = 0; attempt < 5; attempt++) {
-        const candidate = generateReferralCode();
-        const mapRef = doc(db, "referralCodes", candidate);
-        const mapSnap = await getDoc(mapRef);
-        if (mapSnap.exists()) continue;
-
-        await setDoc(mapRef, { uid: uid, createdAt: serverTimestamp() });
-        await updateDoc(userRef, { referralCode: candidate });
-        return candidate;
-    }
-    throw new Error('Could not allocate unique referral code after 5 attempts');
+async function ensureReferralCode(_uid) {
+    return await window.nhayApi.ensureReferralCode(generateReferralCode);
 }
 
 async function openReferralPage() {
@@ -6498,21 +4558,10 @@ async function openReferralPage() {
         return;
     }
 
-    // Subscribe to referralEarnings for this user
-    // [TỐI ƯU] Dùng FB_LISTENERS registry. fbSub tự unsub cái cũ trước khi tạo mới.
-    const { db, collection, query, where, onSnapshot, orderBy, limit } = window.firebase;
-
-    const q = query(
-        collection(db, "referralEarnings"),
-        where("referrerId", "==", currentUser.uid),
-        orderBy("createdAt", "desc"),
-        limit(200)
-    );
-
-    fbSub('referralEarnings', onSnapshot(q, (snapshot) => {
+    fbSub('referralEarnings', window.nhayApi.subscribeReferralEarnings(currentUser.uid, (docs) => {
         if (!listEl) return;
 
-        if (snapshot.empty) {
+        if (!docs || docs.length === 0) {
             listEl.innerHTML = `<tr><td colspan="5" style="text-align:center; opacity:0.5; padding:2rem;">${t('referral.empty')}</td></tr>`;
             if (statInvited) statInvited.innerText = '0';
             if (statEarned) statEarned.innerText = '0đ';
@@ -6529,8 +4578,7 @@ async function openReferralPage() {
         let totalCommissionUsd = 0;
         let totalTopups = 0;
 
-        snapshot.docs.forEach(docSnap => {
-            const d = docSnap.data();
+        docs.forEach((d) => {
             const money = getReferralMoneyFields(d);
             uniqueFriends.add(d.referredUserId);
             totalCommissionCoins += d.commissionCoins || 0;
@@ -6609,83 +4657,6 @@ window.shareReferralTelegram = () => {
     const url = `https://t.me/share/url?url=${encodeURIComponent(input.value)}&text=${encodeURIComponent(msg)}`;
     window.open(url, '_blank');
 };
-
-/**
- * Client-side commission payment. Called from admin approveTopup flow.
- * Idempotent: uses topupId as referralEarnings doc ID.
- * Wrapped in try/catch by caller; this function may throw on hard errors.
- */
-async function payReferralCommissionClient(topupId, referredUserId, baseCoins, gateway, snapshotData) {
-    const { db, doc, getDoc, runTransaction, serverTimestamp } = window.firebase;
-
-    if (!topupId || !referredUserId || !baseCoins || baseCoins <= 0) return;
-
-    const commissionCoins = Math.floor(baseCoins * REFERRAL_COMMISSION_RATE);
-    if (commissionCoins <= 0) return;
-
-    const baseAmount = snapshotData && snapshotData.baseAmount ? Number(snapshotData.baseAmount) : null;
-    const currency = (snapshotData && snapshotData.currency) || 'VND';
-    const commissionAmount = computeReferralCommissionAmount(baseAmount, currency);
-
-    const earningRef = doc(db, "referralEarnings", topupId);
-    const earningSnap = await getDoc(earningRef);
-    if (earningSnap.exists()) {
-        console.log('[Referral] Commission already paid for topup:', topupId);
-        return;
-    }
-
-    const referredUserRef = doc(db, "users", referredUserId);
-    const referredUserSnap = await getDoc(referredUserRef);
-    if (!referredUserSnap.exists()) return;
-    const referredData = referredUserSnap.data();
-    const referrerId = referredData.referredBy;
-    if (!referrerId) return;
-    if (referrerId === referredUserId) return;
-
-    const referrerRef = doc(db, "users", referrerId);
-    const referrerSnapPre = await getDoc(referrerRef);
-    if (!referrerSnapPre.exists()) return;
-    const referrerData = referrerSnapPre.data();
-
-    await runTransaction(db, async (transaction) => {
-        const earningInTxn = await transaction.get(earningRef);
-        if (earningInTxn.exists()) return;
-
-        const referrerSnap = await transaction.get(referrerRef);
-        if (!referrerSnap.exists()) return;
-        const currentCoins = referrerSnap.data().coins || 0;
-
-        transaction.update(referrerRef, {
-            coins: currentCoins + commissionCoins,
-            updatedAt: serverTimestamp()
-        });
-
-        const earningPayload = {
-            referrerId: referrerId,
-            referrerName: referrerData.displayName || (referrerData.email ? referrerData.email.split('@')[0] : '') || 'N/A',
-            referrerEmail: referrerData.email || '',
-            referredUserId: referredUserId,
-            referredUserEmail: (snapshotData && snapshotData.userEmail) || referredData.email || '',
-            referredUserName: (snapshotData && snapshotData.userName) || referredData.displayName || '',
-            topupId: topupId,
-            baseCoins: baseCoins,
-            commissionCoins: commissionCoins,
-            commissionRate: REFERRAL_COMMISSION_RATE,
-            gateway: gateway || 'unknown',
-            currency: currency,
-            payoutStatus: 'credited',
-            createdAt: serverTimestamp()
-        };
-        if (baseAmount && baseAmount > 0) {
-            earningPayload.baseAmount = baseAmount;
-            earningPayload.commissionAmount = commissionAmount;
-        }
-        transaction.set(earningRef, earningPayload);
-    });
-
-    console.log(`[Referral] Paid ${commissionCoins} coin + ${commissionAmount} ${currency} commission to ${referrerId} for topup ${topupId}`);
-}
-window.payReferralCommissionClient = payReferralCommissionClient;
 
 // --- Batch channel (modal on home) ---
 const BATCH_CHANNEL_CRON_HOUR_DEFAULT = 3;
@@ -6894,13 +4865,9 @@ async function persistBatchChannelCronHourOnly() {
     if (!currentUser || !_batchChannelCfg?.enabled) return;
     const configId = getBatchChannelConfigId();
     if (!configId) return;
-    const { db, doc, setDoc, serverTimestamp } = window.firebase;
     const cronHour = getBatchCronHour();
     try {
-        await setDoc(doc(db, 'batchChannelConfig', configId), {
-            cronHour,
-            updatedAt: serverTimestamp(),
-        }, { merge: true });
+        await window.nhayApi.updateBatchChannelCronHour(configId, cronHour);
     } catch (e) {
         console.error('[BatchChannel] cron hour:', e);
     }
@@ -6954,12 +4921,11 @@ function batchChannelPerVideoCost() {
 async function ensureBatchChannelCoins(triggerRun) {
     if (!triggerRun || !currentUser) return true;
     const cost = batchChannelPerVideoCost();
-    const { db, doc, getDoc } = window.firebase;
     let coins = Number(FB_CACHE.userProfile?.coins);
     try {
-        const snap = await getDoc(doc(db, 'users', currentUser.uid));
-        if (snap.exists()) {
-            coins = Number(snap.data().coins);
+        const prof = await window.nhayApi.getUserProfile(currentUser.uid);
+        if (prof) {
+            coins = Number(prof.coins);
         }
     } catch (e) {
         console.warn('[BatchChannel] coin check:', e);
@@ -6978,7 +4944,6 @@ async function persistBatchChannelConfig({ enable, triggerRun = false }) {
     }
     const configId = getBatchChannelConfigId();
     if (!configId) return false;
-    const { db, doc, getDoc, setDoc, serverTimestamp } = window.firebase;
     const channelUrl = document.getElementById('batch-channel-url')?.value?.trim() || '';
     const username = parseTikTokUsername(channelUrl);
     const sourceMode = getBatchSourceModeFromUI();
@@ -7006,11 +4971,10 @@ async function persistBatchChannelConfig({ enable, triggerRun = false }) {
     let templateImageUrl = '';
     let existingStartedAt = null;
     try {
-        const existing = await getDoc(doc(db, 'batchChannelConfig', configId));
-        if (existing.exists()) {
-            const d = existing.data();
-            templateImageUrl = d.templateImageUrl || '';
-            existingStartedAt = d.startedAt || null;
+        const existing = await window.nhayApi.getBatchChannelConfig(configId);
+        if (existing) {
+            templateImageUrl = existing.templateImageUrl || '';
+            existingStartedAt = existing.startedAt || null;
         }
     } catch (_) { /* ignore */ }
 
@@ -7037,7 +5001,7 @@ async function persistBatchChannelConfig({ enable, triggerRun = false }) {
     }
 
     const payload = {
-        enabled: !!enable,
+        enabled: triggerRun ? false : !!enable,
         channelUrl,
         channelUsername: username,
         templateImageUrl,
@@ -7050,19 +5014,13 @@ async function persistBatchChannelConfig({ enable, triggerRun = false }) {
         createdBy: currentUser.uid,
         createdByEmail: currentUser.email || '',
         createdByName: currentUser.displayName || userDisplayLabel(currentUser),
-        updatedAt: serverTimestamp(),
+        setStartedAt: Boolean(enable && !existingStartedAt),
+        triggerRun: Boolean(triggerRun),
+        runNowMode: batchChannelRunNowMode(),
     };
-    if (enable && !existingStartedAt) {
-        payload.startedAt = serverTimestamp();
-    }
-    if (triggerRun) {
-        payload.enabled = false;
-        payload.runNowRequestedAt = serverTimestamp();
-        payload.runNowMode = batchChannelRunNowMode();
-    }
 
     try {
-        await setDoc(doc(db, 'batchChannelConfig', configId), payload, { merge: true });
+        await window.nhayApi.upsertBatchChannelConfig(configId, payload);
         if (fileInput) fileInput.value = '';
         if (triggerRun) {
             showToast(t('build_channel.status_run_now_queued'));
@@ -7145,7 +5103,6 @@ async function loadBatchChannelPage() {
     if (!currentUser) return;
     const configId = getBatchChannelConfigId();
     if (!configId) return;
-    const { db, doc, collection, query, orderBy, limit, onSnapshot, where } = window.firebase;
 
     if (!window.__batchSourceModeBound) {
         window.__batchSourceModeBound = true;
@@ -7186,38 +5143,20 @@ async function loadBatchChannelPage() {
 
     fbUnsub('batchChannelConfig');
     resetBatchChannelForm({ keepDefaults: true });
-    fbSub('batchChannelConfig', onSnapshot(doc(db, 'batchChannelConfig', configId), (snap) => {
+    fbSub('batchChannelConfig', window.nhayApi.subscribeBatchChannelConfig(configId, (cfg) => {
         if (currentUser?.uid !== configId) return;
-        const cfg = snap.exists() ? snap.data() : null;
         applyBatchChannelConfigToForm(cfg);
     }, (err) => console.error('[BatchChannel] config listener:', err)));
 
     fbUnsub('batchChannelOrdersPick');
     fbUnsub('batchChannelOrdersPickFallback');
-    const pickQ = query(
-        collection(db, 'orders'),
-        where('userId', '==', currentUser.uid),
-        orderBy('createdAt', 'desc'),
-        limit(80)
-    );
-    fbSub('batchChannelOrdersPick', onSnapshot(pickQ, (snap) => {
-        _batchChannelPickerOrders = snap.docs
-            .map((d) => ({ id: d.id, ...d.data() }))
+    window.nhayApi.fetchMyOrders(currentUser.uid, 80).then((rows) => {
+        _batchChannelPickerOrders = (rows || [])
             .filter((o) => (o.characterImageLink || '').trim() && (o.referenceVideoLink || '').trim());
         renderBatchChannelOrderPicker(_batchChannelPickerOrders, getBatchSelectedOrderIds());
-    }, (err) => {
+    }).catch((err) => {
         console.error('[BatchChannel] orders pick:', err);
-        if (err?.code === 'failed-precondition') {
-            const fallbackQ = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(120));
-            fbSub('batchChannelOrdersPickFallback', onSnapshot(fallbackQ, (snap) => {
-                _batchChannelPickerOrders = snap.docs
-                    .map((d) => ({ id: d.id, ...d.data() }))
-                    .filter((o) => o.userId === currentUser.uid)
-                    .filter((o) => (o.characterImageLink || '').trim() && (o.referenceVideoLink || '').trim());
-                renderBatchChannelOrderPicker(_batchChannelPickerOrders, getBatchSelectedOrderIds());
-            }));
-        }
-    }));
+    });
 }
 
 /* API Portal Logic */
@@ -7282,12 +5221,8 @@ window.generateApiKey = async () => {
         }
         const newKey = 'kl_live_' + rand;
 
-        const { db, doc, updateDoc } = window.firebase;
-        const userRef = doc(db, 'users', currentUser.uid);
-        await updateDoc(userRef, {
-            apiKey: newKey,
-            updatedAt: window.firebase.serverTimestamp()
-        });
+        await window.nhayApi.setApiKey(newKey);
+        if (window.__currentUserData) window.__currentUserData.apiKey = newKey;
 
         showToast('Tạo API Key thành công!');
         updateApiModalUI();
