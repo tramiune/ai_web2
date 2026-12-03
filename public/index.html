@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@300;400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2">
     <link rel="icon" href="favicon.ico" sizes="any">
     <link rel="icon" type="image/png" href="icon-32.png" sizes="32x32">
     <link rel="icon" type="image/png" href="icon-192.png" sizes="192x192">
@@ -452,7 +452,7 @@
                             <span data-i18n="dashboard.auto_video_btn">Tạo video tự động</span>
                             <span class="auto-video-new-badge" data-i18n="dashboard.auto_video_new">MỚI</span>
                         </button>
-                        <button type="button" id="home-course-promo-btn" class="btn-auto-video" style="display: none; background: linear-gradient(135deg, #ca8a04 0%, #eab308 100%); color: #000; font-weight: 700; border: none; box-shadow: 0 0 12px rgba(234, 179, 8, 0.4);" onclick="window.openModal('course-intro-modal')">
+                        <button type="button" id="home-course-promo-btn" class="btn-auto-video" style="display: none !important; background: linear-gradient(135deg, #ca8a04 0%, #eab308 100%); color: #000; font-weight: 700; border: none; box-shadow: 0 0 12px rgba(234, 179, 8, 0.4);" onclick="window.openModal('course-intro-modal')">
                             <span class="btn-auto-video__icon" aria-hidden="true">🔥</span>
                             <span data-i18n="dashboard.course_promo_btn">Giảm sốc 50%</span>
                             <span class="auto-video-new-badge" style="background: #ef4444; color: #fff;" data-i18n="dashboard.course_promo_badge">HOT</span>
@@ -1131,7 +1131,7 @@
                                             onclick="window.fetchTikTokVideo()"
                                             data-i18n="modals.tiktok_fetch_btn">Lấy video</button>
                                     </div>
-                                    <div class="upload-note" data-i18n="modals.tiktok_tab_hint">Tự cắt còn 20s nếu video dài hơn</div>
+                                    <div class="upload-note" data-i18n="modals.tiktok_tab_hint">Tối đa 30s (tự cắt theo mốc đã chọn)</div>
                                     <div id="preview-tiktok-video-container" class="preview-container"></div>
                                 </div>
                             </div>
@@ -1165,82 +1165,81 @@
                     <div id="custom-model-info" style="display: none; margin-bottom: 1.5rem;"></div>
 
                     <div class="form-group" id="model-selection-group">
-                        <label data-i18n="modals.model_label">Chọn Model (Chất lượng)</label>
-                        <div class="model-selection-grid">
-                            <label class="card compact-card model-card-pick model-card-economy" style="cursor: pointer; padding: 0.9rem; position: relative;">
-                                <span class="model-economy-badge" data-i18n="modals.model_economy_badge">TIẾT KIỆM</span>
-                                <input type="radio" name="model-type" value="economy">
+                        <div class="model-label-row">
+                            <label data-i18n="modals.model_label" style="margin-bottom: 0;">Chọn thời lượng</label>
+                        </div>
+                        <div class="model-selection-grid duration-selection-grid">
+                            <label class="card compact-card model-card-pick" id="model-ad10-wrap" style="cursor: pointer; padding: 0.7rem 0.45rem;">
+                                <input type="radio" name="model-type" value="ad10">
                                 <div class="card-content-inline"
-                                    style="flex-direction: column; align-items: center; text-align: center; gap: 4px;">
-                                    <div style="font-weight: 800; font-size: 0.95rem;" data-i18n="modals.model_economy">
-                                        Tiết kiệm</div>
-                                    <div style="font-size: 0.72rem; opacity: 0.92;"
-                                        data-i18n="modals.model_economy_desc">tối đa 10s · giữ mặt</div>
-                                    <div class="model-economy-price">
-                                        <span id="model-economy-cost">8</span>
-                                        <span style="font-size: 0.65rem; opacity: 0.9;">Coins</span>
-                                    </div>
-                                </div>
-                            </label>
-                            <label class="card compact-card model-card-pick" style="cursor: pointer; padding: 0.8rem; position: relative;">
-                                <span class="model-new-badge" data-i18n="modals.model_new_badge">MỚI</span>
-                                <input type="radio" name="model-type" value="quality15" checked>
-                                <div class="card-content-inline"
-                                    style="flex-direction: column; align-items: center; text-align: center; gap: 4px;">
-                                    <div style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_quality15">
-                                        Mượt &amp; giữ mặt</div>
-                                    <div style="font-size: 0.7rem; color: var(--text-muted);"
-                                        data-i18n="modals.model_quality15_desc">720p · tối đa 15s · giữ mặt</div>
+                                    style="flex-direction: column; align-items: center; text-align: center; gap: 3px;">
+                                    <div class="model-card-title" style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_ad10">
+                                        10 giây</div>
+                                    <div class="model-card-desc" style="font-size: 0.68rem; color: var(--text-muted);"
+                                        data-i18n="modals.model_ad10_desc">Tối đa 10s</div>
                                     <div
-                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 4px;">
-                                        <span id="model-quality15-cost">14</span>
+                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 3px;">
+                                        <span id="model-ad10-cost">2</span>
                                         <span style="font-size: 0.65rem; opacity: 0.8;">Coins</span>
                                     </div>
                                 </div>
                             </label>
-                            <label class="card compact-card model-card-pick" style="cursor: pointer; padding: 0.8rem; display: none;">
-                                <span class="model-new-badge" data-i18n="modals.model_new_badge">MỚI</span>
-                                <input type="radio" name="model-type" value="quality">
+                            <label class="card compact-card model-card-pick" id="model-ad15-wrap" style="cursor: pointer; padding: 0.7rem 0.45rem;">
+                                <input type="radio" name="model-type" value="ad15">
                                 <div class="card-content-inline"
-                                    style="flex-direction: column; align-items: center; text-align: center; gap: 4px;">
-                                    <div style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_quality">
-                                        Mượt &amp; giữ mặt</div>
-                                    <div style="font-size: 0.7rem; color: var(--text-muted);"
-                                        data-i18n="modals.model_quality_desc">1080p · tối đa 20s · giữ mặt</div>
+                                    style="flex-direction: column; align-items: center; text-align: center; gap: 3px;">
+                                    <div class="model-card-title" style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_ad15">
+                                        15 giây</div>
+                                    <div class="model-card-desc" style="font-size: 0.68rem; color: var(--text-muted);"
+                                        data-i18n="modals.model_ad15_desc">Tối đa 15s</div>
                                     <div
-                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 4px;">
-                                        <span id="model-quality-cost">15</span>
+                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 3px;">
+                                        <span id="model-ad15-cost">3</span>
                                         <span style="font-size: 0.65rem; opacity: 0.8;">Coins</span>
                                     </div>
                                 </div>
                             </label>
-                            <label class="card compact-card model-card-pick" style="cursor: pointer; padding: 0.8rem;">
-                                <input type="radio" name="model-type" value="fast">
+                            <label class="card compact-card model-card-pick" id="model-ad20-wrap" style="cursor: pointer; padding: 0.7rem 0.45rem;">
+                                <input type="radio" name="model-type" value="ad20" checked>
                                 <div class="card-content-inline"
-                                    style="flex-direction: column; align-items: center; text-align: center; gap: 4px;">
-                                    <div style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_fast">
-                                        Nhanh</div>
-                                    <div style="font-size: 0.7rem; color: var(--text-muted);"
-                                        data-i18n="modals.model_fast_desc">30p</div>
+                                    style="flex-direction: column; align-items: center; text-align: center; gap: 3px;">
+                                    <div class="model-card-title" style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_ad20">
+                                        20 giây</div>
+                                    <div class="model-card-desc" style="font-size: 0.68rem; color: var(--text-muted);"
+                                        data-i18n="modals.model_ad20_desc">Tối đa 20s</div>
                                     <div
-                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 4px;">
-                                        <span id="model-fast-cost">10</span>
+                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 3px;">
+                                        <span id="model-ad20-cost">4</span>
                                         <span style="font-size: 0.65rem; opacity: 0.8;">Coins</span>
                                     </div>
                                 </div>
                             </label>
-                            <label class="card compact-card model-card-pick" style="cursor: pointer; padding: 0.8rem; display: none;">
-                                <span class="model-new-badge" data-i18n="modals.model_new_badge">MỚI</span>
-                                <input type="radio" name="model-type" value="quality30">
+                            <label class="card compact-card model-card-pick" id="model-ad25-wrap" style="cursor: pointer; padding: 0.7rem 0.45rem;">
+                                <input type="radio" name="model-type" value="ad25">
                                 <div class="card-content-inline"
-                                    style="flex-direction: column; align-items: center; text-align: center; gap: 4px;">
-                                    <div style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_quality30">
-                                        Mượt &amp; giữ mặt</div>
-                                    <div style="font-size: 0.7rem; color: var(--text-muted);"
-                                        data-i18n="modals.model_quality30_desc">1080p · tối đa 30s · giữ mặt</div>
+                                    style="flex-direction: column; align-items: center; text-align: center; gap: 3px;">
+                                    <div class="model-card-title" style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_ad25">
+                                        25 giây</div>
+                                    <div class="model-card-desc" style="font-size: 0.68rem; color: var(--text-muted);"
+                                        data-i18n="modals.model_ad25_desc">Tối đa 25s</div>
                                     <div
-                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 4px;">
-                                        <span id="model-quality30-cost">20</span>
+                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 3px;">
+                                        <span id="model-ad25-cost">5</span>
+                                        <span style="font-size: 0.65rem; opacity: 0.8;">Coins</span>
+                                    </div>
+                                </div>
+                            </label>
+                            <label class="card compact-card model-card-pick" id="model-ad30-wrap" style="cursor: pointer; padding: 0.7rem 0.45rem;">
+                                <input type="radio" name="model-type" value="ad30">
+                                <div class="card-content-inline"
+                                    style="flex-direction: column; align-items: center; text-align: center; gap: 3px;">
+                                    <div class="model-card-title" style="font-weight: 700; font-size: 0.85rem;" data-i18n="modals.model_ad30">
+                                        30 giây</div>
+                                    <div class="model-card-desc" style="font-size: 0.68rem; color: var(--text-muted);"
+                                        data-i18n="modals.model_ad30_desc">Tối đa 30s</div>
+                                    <div
+                                        style="color: var(--accent); font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; gap: 3px;">
+                                        <span id="model-ad30-cost">6</span>
                                         <span style="font-size: 0.65rem; opacity: 0.8;">Coins</span>
                                     </div>
                                 </div>
@@ -1259,7 +1258,7 @@
                             <span data-i18n="hero.cta_create" style="font-size: 1rem; font-weight: 700;">Tạo video
                                 ngay</span>
                             <span id="submit-summary-line" style="font-size: 0.7rem; opacity: 0.8; font-weight: 400;"
-                                data-i18n="modals.model_fast_desc">30p</span>
+                                data-i18n="modals.model_ad20_desc">Tối đa 20s</span>
                         </div>
                         <div class="btn-cost-tag" style="margin-left: auto; position: relative;">
                             <svg class="coin-icon-mini" viewBox="0 0 24 24" fill="none">
@@ -1267,7 +1266,7 @@
                                     fill-opacity="0.2" stroke="url(#coin-gradient)" stroke-width="2" />
                                 <path d="M12 6L17.2 9V15L12 18L6.8 15V9L12 6Z" fill="url(#coin-gradient)" />
                             </svg>
-                            <span id="submit-cost">10</span>
+                            <span id="submit-cost">4</span>
                         </div>
                     </button>
                     <div id="upload-progress"
@@ -1393,12 +1392,12 @@
     </div>
 
     <script src="lang-config.js"></script>
-    <script src="translations.js"></script>
+    <script src="translations.js?v=2"></script>
     <script src="translations-locales.js"></script>
     <!-- Supabase Auth & Data Layer (Shared AquaAI Project, isolated nhay_* tables) -->
     <script type="module">
         import { nhayApi, ADMIN_EMAILS } from "./supabase-client.js?v=3";
-        import { initAppLogic } from "./script.js?v=9";
+        import { initAppLogic } from "./script.js?v=10";
 
         window.nhayApi = nhayApi;
         window.ADMIN_EMAILS = ADMIN_EMAILS;

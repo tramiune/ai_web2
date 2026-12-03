@@ -26,11 +26,10 @@ function safeToDate(field) {
 
 // --- Data Constants ---
 const COIN_PACKAGES = [
-    { id: 'starter_v2', name: 'Starter',    coins: 20,   price: '40.000đ',   amount: 40000,   hasBonus: false, oneTime: true },
+    { id: 'starter_v2', name: 'Starter',    coins: 15,   price: '15.000đ',   amount: 15000,   hasBonus: false, oneTime: true },
     { id: 'creator',    name: 'Creator',    coins: 100,  price: '100.000đ',  amount: 100000, featured: true, hasBonus: true },
     { id: 'studio',     name: 'Studio',     coins: 550,  price: '500.000đ',  amount: 500000,  hasBonus: true },
-    { id: 'pro-studio', name: 'Enterprise', coins: 1100, price: '1.000.000đ', amount: 1000000, hasBonus: true },
-    { id: 'hocvien_package', name: 'Gói Học Viên', coins: 0, price: '699.000đ', amount: 699000, featured: true, hasBonus: false }
+    { id: 'pro-studio', name: 'Enterprise', coins: 1100, price: '1.000.000đ', amount: 1000000, hasBonus: true }
 ];
 
 const AI_MODELS = [
@@ -38,7 +37,7 @@ const AI_MODELS = [
         id: 'copy-motion-photo',
         titleKey: 'models.model1_title',
         descKey: 'models.model1_desc',
-        cost: 15,
+        cost: 2,
         serviceType: 'motion-to-char',
         demoChar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=300',
         demoRef: 'https://pub-2b53cd37b4a44642afdbb8bb470bde66.r2.dev/banner.mp4',
@@ -117,63 +116,74 @@ function gatewayLabel(gateway) {
     return gateway || '—';
 }
 
-const DEFAULT_MODEL_KEY = 'fast';
-const HIDDEN_MODEL_KEYS = new Set(['quality', 'quality30', 'economy', 'quality15']);
+const DEFAULT_MODEL_KEY = 'ad20';
+const DURATION_MODEL_KEYS = ['ad10', 'ad15', 'ad20', 'ad25', 'ad30'];
+const HIDDEN_MODEL_KEYS = new Set(['quality', 'quality30', 'economy', 'quality15', 'fast']);
 
 const MODELS = {
-    economy: {
-        nameKey: "modals.model_economy",
-        cost: 8,
-        timeKey: "modals.model_economy_desc",
-        modelId: "128",
-        renderProvider: "roboneo",
+    ad10: {
+        nameKey: "modals.model_ad10",
+        cost: 2,
+        timeKey: "modals.model_ad10_desc",
+        modelId: "248",
+        renderProvider: "aidancing",
         maxVideoSec: 10,
         vaeDurationSec: 10,
         vaeResolution: "720p",
-        isEconomy: true,
     },
-    quality15: {
-        nameKey: "modals.model_quality15",
-        cost: 14,
-        timeKey: "modals.model_quality15_desc",
-        modelId: "131",
-        renderProvider: "roboneo",
+    ad15: {
+        nameKey: "modals.model_ad15",
+        cost: 3,
+        timeKey: "modals.model_ad15_desc",
+        modelId: "248",
+        renderProvider: "aidancing",
         maxVideoSec: 15,
         vaeDurationSec: 15,
         vaeResolution: "720p",
-        isNew: true,
     },
-    fast: {
-        nameKey: "modals.model_fast",
-        cost: 10,
-        timeKey: "modals.model_fast_desc",
-        modelId: "160",
+    ad20: {
+        nameKey: "modals.model_ad20",
+        cost: 4,
+        timeKey: "modals.model_ad20_desc",
+        modelId: "248",
         renderProvider: "aidancing",
         maxVideoSec: 20,
         vaeDurationSec: 20,
         vaeResolution: "720p",
     },
-    quality30: {
-        nameKey: "modals.model_quality30",
-        cost: 20,
-        timeKey: "modals.model_quality30_desc",
-        modelId: "129",
-        renderProvider: "videoaieasy",
+    ad25: {
+        nameKey: "modals.model_ad25",
+        cost: 5,
+        timeKey: "modals.model_ad25_desc",
+        modelId: "248",
+        renderProvider: "aidancing",
+        maxVideoSec: 25,
+        vaeDurationSec: 25,
+        vaeResolution: "720p",
+    },
+    ad30: {
+        nameKey: "modals.model_ad30",
+        cost: 6,
+        timeKey: "modals.model_ad30_desc",
+        modelId: "248",
+        renderProvider: "aidancing",
         maxVideoSec: 30,
         vaeDurationSec: 30,
-        vaeResolution: "1080p",
-        isNew: true,
+        vaeResolution: "720p",
     },
 };
 
 function getSelectedModelKey() {
-    const promo = getDailyPromoStatus(FB_CACHE.myOrders || [], FB_CACHE.userProfile);
-    if (promo.canUsePromo) return DAILY_PROMO_MODEL_KEY;
-    return document.querySelector('input[name="model-type"]:checked')?.value || DEFAULT_MODEL_KEY;
+    const key = document.querySelector('input[name="model-type"]:checked')?.value || DEFAULT_MODEL_KEY;
+    if (!DURATION_MODEL_KEYS.includes(key) || HIDDEN_MODEL_KEYS.has(key)) {
+        return DEFAULT_MODEL_KEY;
+    }
+    return key;
 }
 
 function selectDefaultModel(modelKey = DEFAULT_MODEL_KEY) {
-    const radio = document.querySelector(`input[name="model-type"][value="${modelKey}"]`);
+    const safeKey = DURATION_MODEL_KEYS.includes(modelKey) ? modelKey : DEFAULT_MODEL_KEY;
+    const radio = document.querySelector(`input[name="model-type"][value="${safeKey}"]`);
     if (radio) radio.checked = true;
     updateModelSelectionUI();
     updateFirstOrderUI();
@@ -185,17 +195,15 @@ function updateModelSelectionUI() {
         if (label) label.style.display = 'none';
     });
     const checked = document.querySelector('input[name="model-type"]:checked');
-    if (checked && HIDDEN_MODEL_KEYS.has(checked.value)) {
-        const fallback = document.querySelector('input[name="model-type"][value="quality15"]')
-            || document.querySelector('input[name="model-type"][value="fast"]');
+    if (!checked || !DURATION_MODEL_KEYS.includes(checked.value) || HIDDEN_MODEL_KEYS.has(checked.value)) {
+        const fallback = document.querySelector(`input[name="model-type"][value="${DEFAULT_MODEL_KEY}"]`)
+            || document.querySelector('input[name="model-type"][value="ad10"]');
         if (fallback) fallback.checked = true;
     }
-    const eCost = document.getElementById('model-economy-cost');
-    const q15Cost = document.getElementById('model-quality15-cost');
-    const fCost = document.getElementById('model-fast-cost');
-    if (eCost) eCost.textContent = String(MODELS.economy.cost);
-    if (q15Cost) q15Cost.textContent = String(MODELS.quality15.cost);
-    if (fCost) fCost.textContent = String(MODELS.fast.cost);
+    DURATION_MODEL_KEYS.forEach((key) => {
+        const costEl = document.getElementById(`model-${key}-cost`);
+        if (costEl && MODELS[key]) costEl.textContent = String(MODELS[key].cost);
+    });
 }
 
 function localizedModel(key) {
@@ -248,11 +256,12 @@ let isFirstTimeUser = false; // Flag for special offer (0 or 1 order)
 let orderCount = 0; // Track total orders
 let dailyPromoRemaining = 0; // Số lượt 1 coin còn lại trong ngày (VN, reset 0h)
 
-/** Ưu đãi 1 Coin (~1.000đ): 1 lượt/ngày, tối đa 3 lần/user, reset 0h (VN). */
+/** Ưu đãi 1 Coin đã tắt trên nhay.cloud — áp dụng trực tiếp bảng giá rẻ 2/3/4/5/6 Coin theo thời lượng. */
+const DAILY_PROMO_ENABLED = false;
 const DAILY_PROMO_COST = 1;
-const DAILY_PROMO_PER_DAY = 1;
-const DAILY_PROMO_MAX_TOTAL = 3;
-const DAILY_PROMO_MODEL_KEY = 'fast';
+const DAILY_PROMO_PER_DAY = 0;
+const DAILY_PROMO_MAX_TOTAL = 0;
+const DAILY_PROMO_MODEL_KEY = DEFAULT_MODEL_KEY;
 const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
 function getVnDateString(date = new Date()) {
@@ -260,79 +269,46 @@ function getVnDateString(date = new Date()) {
 }
 
 function promoStatusFromCounts(today, todayCount, totalCount) {
-    const remainingTotal = Math.max(0, DAILY_PROMO_MAX_TOTAL - totalCount);
-    const canUsePromo = remainingTotal > 0 && todayCount < DAILY_PROMO_PER_DAY;
     return {
         today,
-        todayCount,
-        totalCount,
-        remainingTotal,
-        remainingToday: canUsePromo ? 1 : 0,
-        canUsePromo
+        todayCount: 0,
+        totalCount: 0,
+        remainingTotal: 0,
+        remainingToday: 0,
+        canUsePromo: false
     };
 }
 
 function getDailyPromoStatusFromOrders(orders = []) {
-    const today = getVnDateString();
-    const promoOrders = orders.filter((o) => o.dailyPromo === true);
-    const totalCount = promoOrders.length;
-    const todayCount = promoOrders.filter((o) => o.promoDate === today).length;
-    return promoStatusFromCounts(today, todayCount, totalCount);
+    return promoStatusFromCounts(getVnDateString(), 0, 0);
 }
 
 function getDailyPromoStatusFromUser(userData = null) {
-    if (!userData || userData.promoTotalCount === undefined) return null;
-    const today = getVnDateString();
-    const totalCount = Number(userData.promoTotalCount) || 0;
-    const lastDate = userData.promoLastDate || '';
-    const todayCount = lastDate === today ? (Number(userData.promoTodayCount) || 0) : 0;
-    return promoStatusFromCounts(today, todayCount, totalCount);
+    return promoStatusFromCounts(getVnDateString(), 0, 0);
 }
 
-/** UI: lấy max(đơn, user doc) để không hiển thị promo khi đã hết lượt thật. */
+/** Ưu đãi 1 Coin đã tắt hoàn toàn trên nhay.cloud. */
 function getDailyPromoStatus(orders = [], userData = null) {
-    const fromOrders = getDailyPromoStatusFromOrders(orders);
-    const fromUser = getDailyPromoStatusFromUser(userData);
-    if (!fromUser) return fromOrders;
-    const today = fromOrders.today;
-    const todayCount = Math.max(fromOrders.todayCount, fromUser.todayCount);
-    const totalCount = Math.max(fromOrders.totalCount, fromUser.totalCount);
-    return promoStatusFromCounts(today, todayCount, totalCount);
+    return promoStatusFromCounts(getVnDateString(), 0, 0);
 }
 
 function resolvePromoCost(orders, baseCost, userData = null) {
-    const promo = getDailyPromoStatus(orders, userData);
-    if (!promo.canUsePromo) {
-        return { cost: baseCost, isPromo: false, remainingToday: 0, remainingTotal: promo.remainingTotal };
-    }
-    return {
-        cost: DAILY_PROMO_COST,
-        isPromo: true,
-        remainingToday: 1,
-        remainingTotal: promo.remainingTotal - 1
-    };
+    return { cost: baseCost, isPromo: false, remainingToday: 0, remainingTotal: 0 };
 }
 
 function modelForDailyPromoOrder() {
-    const base = localizedModel(DAILY_PROMO_MODEL_KEY) || MODELS.fast;
-    return {
-        ...base,
-        modelId: '124',
-        renderProvider: 'aidancing',
-        maxVideoSec: 20,
-        cost: DAILY_PROMO_COST,
-        dailyPromo: true,
-    };
+    return localizedModel(DEFAULT_MODEL_KEY) || MODELS.ad20;
 }
 
 let initialCoinsBeforeTopup = 0; // Để theo dõi số dư trước khi nạp
-let starterTopupUsed = false; // Đã nạp gói starter_v2 (40k) — ẩn gói sau lần đầu
+let starterTopupUsed = false; // Đã nạp gói starter_v2 (15k) — ẩn gói sau lần đầu
 let initialAuthSettled = false;
 
 function isStarterTopupRecord(data) {
     if (!data) return false;
     if (data.packageId === 'starter_v2') return true;
-    if (data.amount === 40000 && data.coins === 20) return true;
+    if (data.amount === 15000 && data.coins === 15) return true;
+    if (data.amount === 40000 && data.coins === 20) return true; // gói cũ
     if (data.amount === 10000 && data.coins === 10) return true; // gói cũ
     return false;
 }
@@ -350,25 +326,11 @@ async function refreshStarterTopupEligibility() {
 }
 
 function getVisibleCoinPackages() {
-    let list = COIN_PACKAGES.filter((pkg) => {
+    return COIN_PACKAGES.filter((pkg) => {
+        if (pkg.id === 'hocvien_package') return false;
         if (pkg.oneTime && pkg.id === 'starter_v2' && starterTopupUsed) return false;
         return true;
     });
-    list = list.filter(p => p.id !== 'hocvien_package');
-    const uData = (window.__currentUserData || (typeof FB_CACHE !== 'undefined' && FB_CACHE.userProfile)) || null;
-    const isHocVien = (window.__batchChannelAllowed === true) || (uData && (
-        uData.role === 'hocvien' ||
-        uData.role === 'student' ||
-        uData.isHocVien === true ||
-        uData.isStudent === true
-    ));
-    if (!isHocVien) {
-        const hocvien = COIN_PACKAGES.find(p => p.id === 'hocvien_package');
-        if (hocvien) {
-            list.splice(1, 0, hocvien);
-        }
-    }
-    return list;
 }
 let referralEarningsUnsubscribe = null; // Cleanup handle for referralEarnings onSnapshot (legacy - giờ dùng FB_LISTENERS)
 let referralCurrentCode = null; // User's referral code, populated when opening referral page
@@ -2255,12 +2217,7 @@ window.selectTopup = async (id) => {
 
 window.openOrderModal = () => {
     if (blockIfUpgradeMaintenance()) return;
-    const promo = getDailyPromoStatus(FB_CACHE.myOrders || [], FB_CACHE.userProfile);
-    if (promo.canUsePromo) {
-        selectDefaultModel(DAILY_PROMO_MODEL_KEY);
-    } else {
-        selectDefaultModel(DEFAULT_MODEL_KEY);
-    }
+    selectDefaultModel(DEFAULT_MODEL_KEY);
     updateFirstOrderUI();
     window.switchVideoSource('upload');
     window.openModal('order-modal');
@@ -2294,48 +2251,31 @@ window.openOrderModal = () => {
 window.updateCoursePromoBtnVisibility = () => {
     const promoBtn = document.getElementById('home-course-promo-btn');
     if (promoBtn) {
-        const uData = (window.__currentUserData || (typeof FB_CACHE !== 'undefined' && FB_CACHE.userProfile)) || null;
-        const isHocVien = (window.__batchChannelAllowed === true) || (uData && (
-            uData.role === 'hocvien' ||
-            uData.role === 'student' ||
-            uData.isHocVien === true ||
-            uData.isStudent === true
-        ));
-        promoBtn.style.display = isHocVien ? 'none' : 'inline-flex';
+        promoBtn.style.display = 'none';
     }
 };
 
 function updateFirstOrderUI() {
     const costEl = document.getElementById('submit-cost');
-    const promo = getDailyPromoStatus(FB_CACHE.myOrders || [], FB_CACHE.userProfile);
-    dailyPromoRemaining = promo.remainingToday;
+    dailyPromoRemaining = 0;
 
     const modelGroupEl = document.getElementById('model-selection-group');
-    if (modelGroupEl) modelGroupEl.style.display = promo.canUsePromo ? 'none' : 'block';
-
-    if (promo.canUsePromo) {
-        const promoRadio = document.querySelector(`input[name="model-type"][value="${DAILY_PROMO_MODEL_KEY}"]`);
-        if (promoRadio) promoRadio.checked = true;
-    }
+    if (modelGroupEl) modelGroupEl.style.display = 'block';
 
     if (costEl) {
         const submitBtn = document.getElementById('order-submit-btn');
         const submitText = submitBtn ? submitBtn.querySelector('[data-i18n="hero.cta_create"]') : null;
         const summaryEl = document.getElementById('submit-summary-line');
         const modelKey = getSelectedModelKey();
-        const baseCost = localizedModel(modelKey)?.cost ?? MODELS.quality15.cost;
+        const baseCost = localizedModel(modelKey)?.cost ?? MODELS.ad20.cost;
 
-        costEl.innerText = promo.canUsePromo ? String(DAILY_PROMO_COST) : String(baseCost);
-        if (submitBtn) submitBtn.classList.toggle('btn-first-offer', promo.canUsePromo);
+        costEl.innerText = String(baseCost);
+        if (submitBtn) submitBtn.classList.remove('btn-first-offer');
         if (submitText) {
-            submitText.innerText = promo.canUsePromo
-                ? t('dashboard.first_order_cta_vnd')
-                : t('hero.cta_create');
+            submitText.innerText = t('hero.cta_create');
         }
         if (summaryEl) {
-            summaryEl.innerText = promo.canUsePromo
-                ? t('modals.promo_1coin_model_desc')
-                : t(`modals.model_${modelKey}_desc`);
+            summaryEl.innerText = t(`modals.model_${modelKey}_desc`);
             summaryEl.style.color = '';
         }
     }
@@ -2395,8 +2335,6 @@ function getSelectedModelMaxVideoSec() {
 }
 
 function getMaxVideoSecForOrder() {
-    const promo = getDailyPromoStatus(FB_CACHE.myOrders || [], FB_CACHE.userProfile);
-    if (promo.canUsePromo) return MODELS.quality15.maxVideoSec;
     return getSelectedModelMaxVideoSec();
 }
 
@@ -3189,7 +3127,7 @@ function renderVideoFilePreview(containerId, file, options = {}) {
             badge.style.cssText = 'background:rgba(220,38,38,0.15);color:#ef4444;border:1px solid rgba(220,38,38,0.4);';
             badge.textContent = t('modals.video_too_long', { sec: 30 });
             container.appendChild(badge);
-            const sb = document.getElementById('submit-btn');
+            const sb = document.getElementById('order-submit-btn');
             if (sb) sb.disabled = true;
         } else if (duration > maxDurationSec + 0.15) {
             const badge = document.createElement('div');
@@ -3197,10 +3135,10 @@ function renderVideoFilePreview(containerId, file, options = {}) {
             badge.style.cssText = 'background:rgba(245,158,11,0.15);color:#f59e0b;border:1px solid rgba(245,158,11,0.4);';
             badge.textContent = t('modals.video_auto_trim_hint', { dur: Math.round(duration), sec: maxDurationSec });
             container.appendChild(badge);
-            const sb = document.getElementById('submit-btn');
+            const sb = document.getElementById('order-submit-btn');
             if (sb) sb.disabled = false;
         } else {
-            const sb = document.getElementById('submit-btn');
+            const sb = document.getElementById('order-submit-btn');
             if (sb) sb.disabled = false;
         }
 
@@ -3401,7 +3339,8 @@ async function setupEventListeners() {
                 return;
             }
 
-            if ((Number(window.__currentUserData?.coins) || 0) < 1) {
+            const selectedMinCost = localizedModel(getSelectedModelKey())?.cost ?? MODELS.ad10.cost;
+            if ((Number(window.__currentUserData?.coins) || 0) < selectedMinCost) {
                 window.niceConfirm({
                     title: t('modals.insufficient_coins_title'),
                     message: t('modals.insufficient_coins_msg'),
@@ -3425,10 +3364,7 @@ async function setupEventListeners() {
                 let videoFile = document.getElementById('file-video')?.files?.[0];
                 const templateUrl = document.getElementById('selected-template-url')?.value || '';
                 const tiktokUrl = document.getElementById('tiktok-video-url')?.value?.trim() || '';
-                const promoAtSubmit = getDailyPromoStatus(FB_CACHE.myOrders || [], FB_CACHE.userProfile);
-                const modelKeySelected = promoAtSubmit.canUsePromo
-                    ? DAILY_PROMO_MODEL_KEY
-                    : getSelectedModelKey();
+                const modelKeySelected = getSelectedModelKey();
                 const serviceType = document.querySelector('input[name="service-type"]:checked')?.value || 'motion-to-char';
                 let modelIdOverride = null;
 
@@ -3557,13 +3493,9 @@ async function setupEventListeners() {
                 if (!userDataPre) throw t('common.error');
 
                 const modelKey = modelKeySelected;
-                const baseModel = localizedModel(modelKey) || localizedModel('quality15');
+                const baseModel = localizedModel(modelKey) || localizedModel(DEFAULT_MODEL_KEY);
                 let model = { ...baseModel };
-
-                const promoPre = getDailyPromoStatus(FB_CACHE.myOrders || [], userDataPre);
-                if (promoPre.canUsePromo) {
-                    model = modelForDailyPromoOrder();
-                } else if (modelIdOverride) {
+                if (modelIdOverride) {
                     model.modelId = modelIdOverride;
                 }
 
@@ -3610,15 +3542,12 @@ async function setupEventListeners() {
 
                             const userDataLive = await window.nhayApi.getUserProfile(currentUser.uid);
                             if (!userDataLive) throw t('common.error');
-                            const promoLive = getDailyPromoStatus(FB_CACHE.myOrders || [], userDataLive);
-                            let orderModel = { ...(localizedModel(modelKeySelected) || localizedModel('quality15')) };
-                            const isDailyPromo = promoLive.canUsePromo;
-                            if (isDailyPromo) {
-                                orderModel = modelForDailyPromoOrder();
-                            } else if (modelIdOverride) {
+                            let orderModel = { ...(localizedModel(modelKeySelected) || localizedModel(DEFAULT_MODEL_KEY)) };
+                            const isDailyPromo = false;
+                            if (modelIdOverride) {
                                 orderModel.modelId = modelIdOverride;
                             }
-                            const finalCost = isDailyPromo ? DAILY_PROMO_COST : orderModel.cost;
+                            const finalCost = orderModel.cost;
                             const aspectRatioEl = document.querySelector('input[name="aspect-ratio"]:checked');
                             const aspectRatio = aspectRatioEl ? aspectRatioEl.value : '16:9';
 
@@ -4919,7 +4848,7 @@ function batchChannelRunNowMode() {
 }
 
 function batchChannelPerVideoCost() {
-    return MODELS.quality15.cost;
+    return MODELS.ad10.cost;
 }
 
 async function ensureBatchChannelCoins(triggerRun) {
