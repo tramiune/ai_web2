@@ -11,6 +11,7 @@
 
     const PENDING_TREND_KEY = 'nhay_pending_trend_id';
     const PENDING_TTL_MS = 10 * 60 * 1000;
+    const SWIPE_GUIDE_SEEN_KEY = 'nhay_trend_swipe_guide_seen_v1';
     // Landscape 16:9 templates on R2 (1280x736 / 1056x608) — render with object-fit:contain over ambient backdrop so they never 3x-zoom blur
     const LANDSCAPE_TREND_IDS = new Set([227, 226, 225, 244, 229, 246, 231, 241]);
 
@@ -23,6 +24,8 @@
     let _feedRendered = false;
     let _observer = null;
     let _swipeHintDismissed = false;
+    let _swipeHintTimer = null;
+    let _swipeHintShownAt = 0;
     let _modalWatchObserver = null;
     let _isModalCoveringFeed = false;
     let _prevCompletedIds = new Set();
@@ -352,11 +355,63 @@
         }
     }
 
-    function dismissSwipeHint() {
-        if (_swipeHintDismissed) return;
-        _swipeHintDismissed = true;
+    function hasSeenSwipeGuide() {
+        try {
+            return localStorage.getItem(SWIPE_GUIDE_SEEN_KEY) === '1';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function markSwipeGuideSeen() {
+        try {
+            localStorage.setItem(SWIPE_GUIDE_SEEN_KEY, '1');
+        } catch (_) {}
+    }
+
+    function maybeShowFirstTimeSwipeGuide() {
+        if (_swipeHintDismissed || hasSeenSwipeGuide()) return;
+        if (_activeTab !== 'trend' || _isModalCoveringFeed || _feedItems.length <= 1) return;
+
         const hint = document.getElementById('trend-swipe-hint');
-        if (hint) hint.classList.add('is-hidden');
+        if (!hint) return;
+
+        const titleEl = hint.querySelector('.trend-swipe-hint__title');
+        const subEl = hint.querySelector('.trend-swipe-hint__sub');
+        if (titleEl) titleEl.textContent = tr('Vuốt lên để xem', 'Swipe up to watch');
+        if (subEl) {
+            subEl.textContent = tr(
+                `Trượt khám phá ${_feedItems.length} mẫu Trend AI`,
+                `Scroll through ${_feedItems.length} AI trends`
+            );
+        }
+
+        hint.classList.remove('is-hidden');
+        hint.classList.add('is-visible');
+        hint.setAttribute('aria-hidden', 'false');
+        _swipeHintShownAt = Date.now();
+
+        clearTimeout(_swipeHintTimer);
+        _swipeHintTimer = setTimeout(() => {
+            dismissSwipeHint(true);
+        }, 6000);
+    }
+
+    function dismissSwipeHint(persist = true) {
+        clearTimeout(_swipeHintTimer);
+        _swipeHintTimer = null;
+
+        const hint = document.getElementById('trend-swipe-hint');
+        if (hint) {
+            hint.classList.remove('is-visible');
+            hint.classList.add('is-hidden');
+            hint.setAttribute('aria-hidden', 'true');
+        }
+
+        if (persist) {
+            _swipeHintDismissed = true;
+            markSwipeGuideSeen();
+        }
     }
 
     function updateFeedHudAuth() {
@@ -511,7 +566,13 @@
                     </div>
 
                     <button type="button" class="trend-reel-unmute-chip" data-action="unmute">
-                        <span>🔊</span>
+                        <span class="trend-reel-unmute-chip__icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.2"></polygon>
+                                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                            </svg>
+                        </span>
                         <span>${tr('Chạm để bật âm thanh', 'Tap for sound')}</span>
                     </button>
 
@@ -553,8 +614,13 @@
                         </div>
                         <h2 class="trend-reel-title">${escapeHtml(title)}</h2>
                         <button type="button" class="trend-reel-cta" data-action="create">
-                            <span>✨</span>
-                            <span>${tr(`Tạo video này · ${item.cost} Coin`, `Create this video · ${item.cost} Coins`)}</span>
+                            <svg class="trend-reel-cta__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+                                <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
+                            </svg>
+                            <span class="trend-reel-cta__text">${tr('Tạo video này', 'Create video')}</span>
+                            <span class="trend-reel-cta__sep" aria-hidden="true">·</span>
+                            <span class="trend-reel-cta__price">${item.cost} Coin</span>
                         </button>
                     </div>
                 </article>
@@ -570,6 +636,7 @@
             const idx = Number(slide.getAttribute('data-slide-idx'));
             const item = _feedItems[idx];
             const action = actionEl.getAttribute('data-action');
+            dismissSwipeHint(true);
 
             if (action === 'toggle-play') {
                 const vid = slide.querySelector('video.trend-reel-video');
@@ -620,8 +687,31 @@
 
         scroller.querySelectorAll('.trend-reel-slide').forEach((s) => _observer.observe(s));
 
-        // Auto-hide swipe hint after 4.5s
-        setTimeout(dismissSwipeHint, 4500);
+        // Dismiss first-time TikTok swipe guide immediately on first swipe / scroll / wheel
+        let swipeTouchStartY = null;
+        scroller.addEventListener('touchstart', (ev) => {
+            if (ev.touches && ev.touches.length) {
+                swipeTouchStartY = ev.touches[0].clientY;
+            }
+        }, { passive: true });
+        scroller.addEventListener('touchmove', (ev) => {
+            if (swipeTouchStartY !== null && ev.touches && ev.touches.length) {
+                if (Math.abs(ev.touches[0].clientY - swipeTouchStartY) > 16) {
+                    dismissSwipeHint(true);
+                    swipeTouchStartY = null;
+                }
+            }
+        }, { passive: true });
+        scroller.addEventListener('scroll', () => {
+            if (scroller.scrollTop > 18) {
+                dismissSwipeHint(true);
+            }
+        }, { passive: true });
+        scroller.addEventListener('wheel', (ev) => {
+            if (Math.abs(ev.deltaY) > 6) {
+                dismissSwipeHint(true);
+            }
+        }, { passive: true });
 
         _feedRendered = true;
         updateAllSoundButtons();
@@ -709,7 +799,9 @@
             _isModalCoveringFeed = isAnyOverlayModalOpen();
             // Run synchronously inside click gesture so mobile Safari/Chrome allow unmuted playback immediately!
             syncVideoWindow(_activeSlideIdx);
+            maybeShowFirstTimeSwipeGuide();
         } else {
+            dismissSwipeHint(_swipeHintShownAt > 0 && (Date.now() - _swipeHintShownAt) > 1800);
             pauseAllFeedVideos();
 
             if (typeof window.showDashboard === 'function' && isUserLoggedIn()) {
@@ -817,6 +909,7 @@
             if (_activeTab !== 'trend') return;
 
             if (nowOpen) {
+                dismissSwipeHint(false);
                 pauseAllFeedVideos();
             } else {
                 syncVideoWindow(_activeSlideIdx);
