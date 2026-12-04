@@ -12,11 +12,15 @@
     const PENDING_TREND_KEY = 'nhay_pending_trend_id';
     const PENDING_TTL_MS = 10 * 60 * 1000;
     const SWIPE_GUIDE_SEEN_KEY = 'nhay_trend_swipe_guide_seen_v1';
+    const MAX_INFINITE_CYCLES = 25;
+    const INFINITE_APPEND_THRESHOLD = 5;
     // Landscape 16:9 templates on R2 (1280x736 / 1056x608) — only these use contain over ambient backdrop; portrait stays full-bleed cover
     const LANDSCAPE_TREND_IDS = new Set([227, 226, 225, 244, 229, 246, 231, 241]);
 
     let _activeTab = 'home'; // 'home' | 'trend'
     let _feedItems = [];
+    let _catalogRankMap = new Map();
+    let _cyclesAppended = 0;
     let _activeSlideIdx = 0;
     let _soundEnabled = true;
     let _userMuted = false;
@@ -136,18 +140,90 @@
         }
     }
 
-    function buildFeedItems() {
-        const base = Array.isArray(window.TREND_TEMPLATES) ? window.TREND_TEMPLATES.slice() : [];
-        if (!base.length) return [];
-        const deepId = getDeepLinkTrendId();
-        if (deepId) {
-            const idx = base.findIndex((t) => Number(t.id) === deepId);
-            if (idx > 0) {
-                const [picked] = base.splice(idx, 1);
-                base.unshift(picked);
+    function getCatalogCount() {
+        return Array.isArray(window.TREND_TEMPLATES) ? window.TREND_TEMPLATES.length : 26;
+    }
+
+    function ensureCatalogRankMap() {
+        if (_catalogRankMap.size > 0) return;
+        const list = Array.isArray(window.TREND_TEMPLATES) ? window.TREND_TEMPLATES : [];
+        list.forEach((item, i) => {
+            _catalogRankMap.set(Number(item.id), i + 1);
+        });
+    }
+
+    function shuffleArray(arr) {
+        const out = arr.slice();
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = out[i];
+            out[i] = out[j];
+            out[j] = tmp;
+        }
+        return out;
+    }
+
+    function spreadLandscapeItems(list) {
+        // Gently prevent 2 horizontal (16:9) clips back-to-back while keeping index 0 untouched
+        for (let i = 1; i < list.length; i++) {
+            if (LANDSCAPE_TREND_IDS.has(Number(list[i - 1].id)) && LANDSCAPE_TREND_IDS.has(Number(list[i].id))) {
+                for (let j = i + 1; j < list.length; j++) {
+                    if (!LANDSCAPE_TREND_IDS.has(Number(list[j].id))) {
+                        const tmp = list[i];
+                        list[i] = list[j];
+                        list[j] = tmp;
+                        break;
+                    }
+                }
             }
         }
-        return base;
+        return list;
+    }
+
+    function createSmartShuffledCycle(prevLastId, forceFirstId) {
+        const base = Array.isArray(window.TREND_TEMPLATES) ? window.TREND_TEMPLATES.slice() : [];
+        if (!base.length) return [];
+        ensureCatalogRankMap();
+
+        if (forceFirstId) {
+            const idx = base.findIndex((t) => Number(t.id) === Number(forceFirstId));
+            if (idx >= 0) {
+                const [pinned] = base.splice(idx, 1);
+                const rest = shuffleArray(base);
+                return spreadLandscapeItems([pinned, ...rest]);
+            }
+        }
+
+        if (!prevLastId) {
+            // Opening slide (no ?id=): pick randomly from full-bleed vertical portrait winners (1-photo or Top 3 Hot)
+            const openers = base.filter((t) => {
+                const id = Number(t.id);
+                const rank = _catalogRankMap.get(id) || 99;
+                return !LANDSCAPE_TREND_IDS.has(id) && (t.imageCount === 1 || rank <= 3);
+            });
+            const pool = openers.length ? openers : base;
+            const chosen = pool[Math.floor(Math.random() * pool.length)];
+            const chosenIdx = base.findIndex((t) => Number(t.id) === Number(chosen.id));
+            if (chosenIdx >= 0) {
+                const [first] = base.splice(chosenIdx, 1);
+                const rest = shuffleArray(base);
+                return spreadLandscapeItems([first, ...rest]);
+            }
+        }
+
+        // Subsequent infinite cycles: full Fisher-Yates shuffle + never duplicate seam with prevLastId
+        const cycle = shuffleArray(base);
+        if (prevLastId && cycle.length > 1 && Number(cycle[0].id) === Number(prevLastId)) {
+            const swapIdx = 1 + Math.floor(Math.random() * (cycle.length - 1));
+            const tmp = cycle[0];
+            cycle[0] = cycle[swapIdx];
+            cycle[swapIdx] = tmp;
+        }
+        return spreadLandscapeItems(cycle);
+    }
+
+    function buildFeedItems() {
+        return createSmartShuffledCycle(null, getDeepLinkTrendId());
     }
 
     function isUserLoggedIn() {
@@ -404,27 +480,28 @@
             try { player.pause(); } catch (_) {}
         }
 
+        ensureInfiniteBuffer(centerIdx);
         updateHudCounter();
         updateDesktopArrows();
     }
 
     function updateHudCounter() {
         const el = document.getElementById('trend-feed-counter');
-        if (el && _feedItems.length) {
-            el.textContent = `${_activeSlideIdx + 1} / ${_feedItems.length}`;
-        }
+        if (!el) return;
+        el.textContent = '';
     }
 
     function updateDesktopArrows() {
         const upBtn = document.getElementById('trend-arrow-up');
         const downBtn = document.getElementById('trend-arrow-down');
         if (upBtn) upBtn.disabled = _activeSlideIdx <= 0;
-        if (downBtn) downBtn.disabled = _activeSlideIdx >= (_feedItems.length - 1);
+        if (downBtn) downBtn.disabled = _cyclesAppended >= MAX_INFINITE_CYCLES && _activeSlideIdx >= (_feedItems.length - 1);
     }
 
     function scrollToSlide(idx, smooth = true) {
         const scroller = document.getElementById('trend-reel-scroller');
         if (!scroller || !_feedItems.length) return;
+        ensureInfiniteBuffer(idx);
         const clamped = Math.max(0, Math.min(_feedItems.length - 1, idx));
         const target = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${clamped}"]`);
         if (target) {
@@ -457,9 +534,10 @@
         const subEl = hint.querySelector('.trend-swipe-hint__sub');
         if (titleEl) titleEl.textContent = tr('Vuốt lên để xem', 'Swipe up to watch');
         if (subEl) {
+            const total = getCatalogCount();
             subEl.textContent = tr(
-                `Trượt khám phá ${_feedItems.length} mẫu Trend AI`,
-                `Scroll through ${_feedItems.length} AI trends`
+                `Trượt khám phá ${total} mẫu Trend AI`,
+                `Scroll through ${total} AI trends`
             );
         }
 
@@ -612,6 +690,125 @@
         }
     }
 
+    function renderSlideHtml(item, idx) {
+        const title = isVi() ? item.titleVi : item.titleEn;
+        const desc = isVi()
+            ? (item.descVi || `Chỉ cần tải ${item.imageCount} ảnh lên — AI tự tạo video bắt trend dài ${item.durationSec}s siêu mượt.`)
+            : (item.descEn || `Upload ${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} and generate this ${item.durationSec}s AI trend video in seconds.`);
+        const imgText = isVi()
+            ? `${item.imageCount} ảnh · ${item.durationSec}s`
+            : `${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} · ${item.durationSec}s`;
+        const origRank = _catalogRankMap.get(Number(item.id)) || 99;
+        const rankTag = origRank <= 6
+            ? `<span class="trend-reel-tag trend-reel-tag--hot">HOT</span>`
+            : '';
+        const landscapeCls = LANDSCAPE_TREND_IDS.has(Number(item.id)) ? ' is-landscape' : '';
+        const catalogCount = getCatalogCount();
+
+        return `
+            <article class="trend-reel-slide${landscapeCls}" data-slide-idx="${idx}" data-trend-id="${item.id}">
+                <div class="trend-reel-media" data-action="toggle-play">
+                    <img class="trend-reel-poster-bg" src="${item.posterUrl}" alt="" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async" aria-hidden="true">
+                    <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
+                </div>
+
+                <div class="trend-reel-scrim-top"></div>
+                <div class="trend-reel-scrim-bottom"></div>
+
+                <div class="trend-reel-pause-indicator" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                </div>
+
+                <button type="button" class="trend-reel-unmute-chip" data-action="unmute">
+                    <span class="trend-reel-unmute-chip__icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.2"></polygon>
+                            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                        </svg>
+                    </span>
+                    <span>${tr('Chạm để bật âm thanh', 'Tap for sound')}</span>
+                </button>
+
+                <div class="trend-reel-rail">
+                    <button type="button" class="trend-rail-btn trend-rail-btn--sound" data-action="toggle-sound" aria-label="${tr('Bật/tắt tiếng', 'Toggle sound')}">
+                        <span class="trend-rail-btn__circle">${soundIconSvg(_soundEnabled)}</span>
+                        <span class="trend-rail-btn__label">${_soundEnabled ? tr('Đang bật', 'Sound') : tr('Tắt tiếng', 'Muted')}</span>
+                    </button>
+                    <button type="button" class="trend-rail-btn" data-action="open-grid" aria-label="${tr(`Tất cả ${catalogCount} mẫu`, `All ${catalogCount} trends`)}">
+                        <span class="trend-rail-btn__circle">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                                <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                                <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                                <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                            </svg>
+                        </span>
+                        <span class="trend-rail-btn__label">${catalogCount} ${tr('mẫu', 'all')}</span>
+                    </button>
+                    <button type="button" class="trend-rail-btn" data-action="share" aria-label="${tr('Chia sẻ link mẫu', 'Share trend link')}">
+                        <span class="trend-rail-btn__circle">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="18" cy="5" r="3"></circle>
+                                <circle cx="6" cy="12" r="3"></circle>
+                                <circle cx="18" cy="19" r="3"></circle>
+                                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                            </svg>
+                        </span>
+                        <span class="trend-rail-btn__label">${tr('Chia sẻ', 'Share')}</span>
+                    </button>
+                </div>
+
+                <div class="trend-reel-footer">
+                    <div class="trend-reel-meta">
+                        ${rankTag}
+                        <span class="trend-reel-tag">${imgText}</span>
+                    </div>
+                    <h2 class="trend-reel-title">${escapeHtml(title)}</h2>
+                    <p class="trend-reel-desc" data-action="toggle-desc">${escapeHtml(desc)}</p>
+                    <button type="button" class="trend-reel-cta" data-action="create">
+                        <svg class="trend-reel-cta__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+                            <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
+                        </svg>
+                        <span class="trend-reel-cta__text">${tr('Tạo video này', 'Create video')}</span>
+                        <span class="trend-reel-cta__sep" aria-hidden="true">·</span>
+                        <span class="trend-reel-cta__price">${item.cost} Coin</span>
+                    </button>
+                </div>
+            </article>
+        `;
+    }
+
+    function ensureInfiniteBuffer(centerIdx) {
+        if (!_feedRendered || _cyclesAppended >= MAX_INFINITE_CYCLES) return;
+        if (!_feedItems.length) return;
+        if (centerIdx < _feedItems.length - INFINITE_APPEND_THRESHOLD) return;
+
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller) return;
+
+        const prevLastId = _feedItems[_feedItems.length - 1]?.id || null;
+        const nextBatch = createSmartShuffledCycle(prevLastId, null);
+        if (!nextBatch.length) return;
+
+        const startIdx = _feedItems.length;
+        _feedItems.push(...nextBatch);
+        _cyclesAppended += 1;
+
+        const html = nextBatch.map((item, offset) => renderSlideHtml(item, startIdx + offset)).join('');
+        scroller.insertAdjacentHTML('beforeend', html);
+
+        if (_observer) {
+            for (let i = startIdx; i < _feedItems.length; i++) {
+                const el = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${i}"]`);
+                if (el) _observer.observe(el);
+            }
+        }
+        updateAllSoundButtons();
+    }
+
     function renderFeedIfNeeded() {
         if (_feedRendered) return;
         const scroller = document.getElementById('trend-reel-scroller');
@@ -619,95 +816,9 @@
 
         _feedItems = buildFeedItems();
         if (!_feedItems.length) return;
+        _cyclesAppended = 1;
 
-        scroller.innerHTML = _feedItems.map((item, idx) => {
-            const title = isVi() ? item.titleVi : item.titleEn;
-            const desc = isVi()
-                ? (item.descVi || `Chỉ cần tải ${item.imageCount} ảnh lên — AI tự tạo video bắt trend dài ${item.durationSec}s siêu mượt.`)
-                : (item.descEn || `Upload ${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} and generate this ${item.durationSec}s AI trend video in seconds.`);
-            const imgText = isVi()
-                ? `${item.imageCount} ảnh · ${item.durationSec}s`
-                : `${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} · ${item.durationSec}s`;
-            const rankTag = idx < 3
-                ? `<span class="trend-reel-tag trend-reel-tag--hot">HOT #${idx + 1}</span>`
-                : `<span class="trend-reel-tag">#${idx + 1}</span>`;
-            const landscapeCls = LANDSCAPE_TREND_IDS.has(Number(item.id)) ? ' is-landscape' : '';
-
-            return `
-                <article class="trend-reel-slide${landscapeCls}" data-slide-idx="${idx}" data-trend-id="${item.id}">
-                    <div class="trend-reel-media" data-action="toggle-play">
-                        <img class="trend-reel-poster-bg" src="${item.posterUrl}" alt="" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async" aria-hidden="true">
-                        <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
-                    </div>
-
-                    <div class="trend-reel-scrim-top"></div>
-                    <div class="trend-reel-scrim-bottom"></div>
-
-                    <div class="trend-reel-pause-indicator" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
-                    </div>
-
-                    <button type="button" class="trend-reel-unmute-chip" data-action="unmute">
-                        <span class="trend-reel-unmute-chip__icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" fill-opacity="0.2"></polygon>
-                                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-                                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-                            </svg>
-                        </span>
-                        <span>${tr('Chạm để bật âm thanh', 'Tap for sound')}</span>
-                    </button>
-
-                    <div class="trend-reel-rail">
-                        <button type="button" class="trend-rail-btn trend-rail-btn--sound" data-action="toggle-sound" aria-label="${tr('Bật/tắt tiếng', 'Toggle sound')}">
-                            <span class="trend-rail-btn__circle">${soundIconSvg(_soundEnabled)}</span>
-                            <span class="trend-rail-btn__label">${_soundEnabled ? tr('Đang bật', 'Sound') : tr('Tắt tiếng', 'Muted')}</span>
-                        </button>
-                        <button type="button" class="trend-rail-btn" data-action="open-grid" aria-label="${tr('Tất cả 26 mẫu', 'All 26 trends')}">
-                            <span class="trend-rail-btn__circle">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
-                                    <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
-                                    <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
-                                    <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
-                                </svg>
-                            </span>
-                            <span class="trend-rail-btn__label">${_feedItems.length} ${tr('mẫu', 'all')}</span>
-                        </button>
-                        <button type="button" class="trend-rail-btn" data-action="share" aria-label="${tr('Chia sẻ link mẫu', 'Share trend link')}">
-                            <span class="trend-rail-btn__circle">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <circle cx="18" cy="5" r="3"></circle>
-                                    <circle cx="6" cy="12" r="3"></circle>
-                                    <circle cx="18" cy="19" r="3"></circle>
-                                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                                </svg>
-                            </span>
-                            <span class="trend-rail-btn__label">${tr('Chia sẻ', 'Share')}</span>
-                        </button>
-                    </div>
-
-                    <div class="trend-reel-footer">
-                        <div class="trend-reel-meta">
-                            ${rankTag}
-                            <span class="trend-reel-tag">${imgText}</span>
-                        </div>
-                        <h2 class="trend-reel-title">${escapeHtml(title)}</h2>
-                        <p class="trend-reel-desc" data-action="toggle-desc">${escapeHtml(desc)}</p>
-                        <button type="button" class="trend-reel-cta" data-action="create">
-                            <svg class="trend-reel-cta__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
-                                <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
-                            </svg>
-                            <span class="trend-reel-cta__text">${tr('Tạo video này', 'Create video')}</span>
-                            <span class="trend-reel-cta__sep" aria-hidden="true">·</span>
-                            <span class="trend-reel-cta__price">${item.cost} Coin</span>
-                        </button>
-                    </div>
-                </article>
-            `;
-        }).join('');
+        scroller.innerHTML = _feedItems.map((item, idx) => renderSlideHtml(item, idx)).join('');
 
         // Event delegation inside scroller
         scroller.addEventListener('click', (e) => {
