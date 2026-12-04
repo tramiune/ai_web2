@@ -106,7 +106,7 @@ export default {
       return Response.redirect(url.origin + '/trend' + url.search, 302);
     }
     if (url.pathname === '/trend' && (method === 'GET' || method === 'HEAD') && env.ASSETS) {
-      const indexReq = new Request(new URL('/index.html', url.origin), {
+      const indexReq = new Request(new URL('/', url.origin), {
         method,
         headers: request.headers,
       });
