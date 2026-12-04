@@ -31,6 +31,28 @@ body.tab-trend-active .support-fabs {
   display: none !important;
 }
 
+/* Keep #toast crisp & never hidden behind Bottom Bar */
+body.has-bottom-nav .toast {
+  bottom: calc(var(--nhay-bottom-total) + 14px);
+}
+
+body.tab-trend-active .toast {
+  top: calc(env(safe-area-inset-top, 0px) + 56px);
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  max-width: min(92vw, 380px);
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-align: center;
+  border: 1px solid rgba(0, 242, 254, 0.45);
+  background: rgba(10, 14, 26, 0.94) !important;
+  animation: none;
+}
+
 /* Make #auth-modal close button visible ONLY when opened on-demand from Trend tab */
 .auth-modal-close-btn {
   display: none;
@@ -439,6 +461,7 @@ body.tab-trend-active .support-fabs {
   object-fit: cover;
   object-position: center 22%;
   display: block;
+  transition: opacity 0.2s ease;
 }
 
 .trend-reel-video {
@@ -450,21 +473,41 @@ body.tab-trend-active .support-fabs {
   object-position: center 22%;
   display: block;
   opacity: 0;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.16s ease;
+  transform: translateZ(0);
 }
 
 .trend-reel-slide.is-video-ready .trend-reel-video {
   opacity: 1;
 }
 
-/* Top & Bottom Gradient Scrims for crisp readability */
+/* Portrait ready: hide low-res poster completely so GPU renders crisp video directly */
+.trend-reel-slide.is-video-ready:not(.is-landscape) .trend-reel-poster {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Landscape videos (1280x736 / 1056x608): NEVER 3x-zoom crop! Render sharp full-width over subtle ambient backdrop */
+.trend-reel-slide.is-landscape .trend-reel-poster {
+  opacity: 1;
+  filter: blur(24px) brightness(0.42) saturate(1.15);
+  transform: scale(1.14);
+}
+
+.trend-reel-slide.is-landscape .trend-reel-video {
+  object-fit: contain;
+  object-position: center center;
+  z-index: 2;
+}
+
+/* Compact Top & Bottom Gradient Scrims — keep video bright & crystal clear */
 .trend-reel-scrim-top {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 112px;
-  background: linear-gradient(to bottom, rgba(4, 6, 12, 0.72) 0%, rgba(4, 6, 12, 0) 100%);
+  height: 68px;
+  background: linear-gradient(to bottom, rgba(4, 6, 12, 0.46) 0%, rgba(4, 6, 12, 0) 100%);
   pointer-events: none;
   z-index: 4;
 }
@@ -474,13 +517,11 @@ body.tab-trend-active .support-fabs {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 46%;
-  min-height: 220px;
+  height: 185px;
   background: linear-gradient(
     to top,
-    rgba(4, 6, 12, 0.94) 0%,
-    rgba(4, 6, 12, 0.68) 46%,
-    rgba(4, 6, 12, 0.2) 78%,
+    rgba(4, 6, 12, 0.82) 0%,
+    rgba(4, 6, 12, 0.38) 54%,
     rgba(4, 6, 12, 0) 100%
   );
   pointer-events: none;
@@ -557,11 +598,17 @@ body.tab-trend-active .support-fabs {
   position: absolute;
   right: 12px;
   bottom: 148px;
-  z-index: 15;
+  z-index: 22;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 14px;
+}
+
+.trend-rail-btn--copied .trend-rail-btn__circle {
+  background: rgba(34, 197, 94, 0.85) !important;
+  border-color: rgba(134, 239, 172, 0.9) !important;
+  color: #04130a;
 }
 
 .trend-rail-btn {
@@ -623,6 +670,11 @@ body.tab-trend-active .support-fabs {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  pointer-events: none;
+}
+
+.trend-reel-cta {
+  pointer-events: auto;
 }
 
 .trend-reel-meta {

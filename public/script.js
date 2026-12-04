@@ -4340,6 +4340,7 @@ function showToast(msg) {
         toast.style.display = 'none';
     }, duration);
 }
+window.showToast = showToast;
 
 function scrollToPricing() {
     document.getElementById('pricing').scrollIntoView();

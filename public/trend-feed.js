@@ -11,11 +11,15 @@
 
     const PENDING_TREND_KEY = 'nhay_pending_trend_id';
     const PENDING_TTL_MS = 10 * 60 * 1000;
+    // Landscape 16:9 templates on R2 (1280x736 / 1056x608) — render with object-fit:contain over ambient backdrop so they never 3x-zoom blur
+    const LANDSCAPE_TREND_IDS = new Set([227, 226, 225, 244, 229, 246, 231, 241]);
 
     let _activeTab = 'home'; // 'home' | 'trend'
     let _feedItems = [];
     let _activeSlideIdx = 0;
-    let _soundEnabled = false;
+    let _soundEnabled = true;
+    let _userMuted = false;
+    let _waitingFirstGestureForSound = false;
     let _feedRendered = false;
     let _observer = null;
     let _swipeHintDismissed = false;
@@ -48,7 +52,26 @@
             window.showToast(msg);
             return;
         }
-        console.log('[TrendFeed]', msg);
+        let el = document.getElementById('trend-feed-fallback-toast');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'trend-feed-fallback-toast';
+            el.style.cssText =
+                'position:fixed;top:62px;left:50%;transform:translateX(-50%);z-index:100050;' +
+                'background:rgba(10,14,26,0.95);color:#fff;padding:10px 18px;border-radius:999px;' +
+                'border:1px solid rgba(0,242,254,0.5);font-size:0.84rem;font-weight:700;' +
+                'box-shadow:0 10px 28px rgba(0,0,0,0.5);max-width:92vw;text-align:center;' +
+                'pointer-events:none;transition:opacity .2s;';
+            document.body.appendChild(el);
+        }
+        el.textContent = msg;
+        el.style.display = 'block';
+        el.style.opacity = '1';
+        clearTimeout(el._t);
+        el._t = setTimeout(() => {
+            el.style.opacity = '0';
+            setTimeout(() => { el.style.display = 'none'; }, 220);
+        }, 2800);
     }
 
     function isTrendRoute() {
@@ -174,8 +197,14 @@
         });
     }
 
-    function toggleSound(forceOn) {
+    function toggleSound(forceOn, isExplicitUserAction = true) {
         _soundEnabled = typeof forceOn === 'boolean' ? forceOn : !_soundEnabled;
+        if (isExplicitUserAction) {
+            _userMuted = !_soundEnabled;
+        }
+        if (_soundEnabled) {
+            _waitingFirstGestureForSound = false;
+        }
         updateAllSoundButtons();
 
         const scroller = document.getElementById('trend-reel-scroller');
@@ -184,8 +213,12 @@
         const vid = activeSlide?.querySelector('video.trend-reel-video');
         if (vid) {
             vid.muted = !_soundEnabled;
-            if (_soundEnabled && vid.paused && !activeSlide.classList.contains('is-paused')) {
-                vid.play().catch(() => {});
+            if (_soundEnabled) {
+                try { vid.volume = 1; } catch (_) {}
+            }
+            if (_soundEnabled && !activeSlide.classList.contains('is-paused')) {
+                const p = vid.play();
+                if (p && typeof p.catch === 'function') p.catch(() => {});
             }
         }
     }
@@ -223,22 +256,49 @@
                     vid.setAttribute('webkit-playsinline', '');
                     vid.preload = idx === centerIdx ? 'auto' : 'metadata';
                     vid.muted = idx === centerIdx ? !_soundEnabled : true;
-                    vid.addEventListener('canplay', () => {
+
+                    const markReady = () => {
+                        if (vid.videoWidth && vid.videoHeight) {
+                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
+                        }
                         slide.classList.add('is-video-ready');
+                    };
+                    vid.addEventListener('loadedmetadata', () => {
+                        if (vid.videoWidth && vid.videoHeight) {
+                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
+                        }
+                    });
+                    vid.addEventListener('loadeddata', markReady, { once: true });
+                    vid.addEventListener('canplay', markReady, { once: true });
+                    vid.addEventListener('playing', markReady, { once: true });
+                    vid.addEventListener('timeupdate', () => {
+                        if (vid.currentTime > 0.01) markReady();
                     }, { once: true });
                     media.appendChild(vid);
                 }
 
                 if (vid) {
+                    if (vid.readyState >= 2) {
+                        if (vid.videoWidth && vid.videoHeight) {
+                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
+                        }
+                        slide.classList.add('is-video-ready');
+                    }
+
                     if (idx === centerIdx && _activeTab === 'trend' && !_isModalCoveringFeed && !document.hidden) {
-                        vid.muted = !_soundEnabled;
+                        const wantSound = _soundEnabled && !_userMuted;
+                        vid.muted = !wantSound;
+                        if (wantSound) {
+                            try { vid.volume = 1; } catch (_) {}
+                        }
                         slide.classList.remove('is-paused');
                         const p = vid.play();
                         if (p && typeof p.catch === 'function') {
                             p.catch(() => {
-                                // Browser autoplay policy blocked unmuted playback -> fallback muted cleanly
+                                // Cold-load autoplay policy blocked unmuted play -> play muted & auto-unmute on first touch
                                 if (!vid.muted) {
                                     _soundEnabled = false;
+                                    _waitingFirstGestureForSound = !_userMuted;
                                     updateAllSoundButtons();
                                     vid.muted = true;
                                     vid.play().catch(() => {});
@@ -349,31 +409,74 @@
         }
     }
 
-    function copyTrendShareLink(item) {
-        const url = `${window.location.origin}/trend?id=${item.id}`;
-        const okMsg = tr('🔗 Đã copy link mẫu Trend này!', '🔗 Trend link copied!');
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(url).then(() => notify(okMsg)).catch(() => {
-                fallbackCopy(url, okMsg);
-            });
-        } else {
-            fallbackCopy(url, okMsg);
+    function flashShareSuccess(btnEl) {
+        if (!btnEl) return;
+        const circle = btnEl.querySelector('.trend-rail-btn__circle');
+        const label = btnEl.querySelector('.trend-rail-btn__label');
+        const origIcon = circle ? circle.innerHTML : '';
+        const origLabel = label ? label.textContent : '';
+        btnEl.classList.add('trend-rail-btn--copied');
+        if (circle) {
+            circle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
         }
+        if (label) label.textContent = tr('Đã copy', 'Copied');
+        clearTimeout(btnEl._copyT);
+        btnEl._copyT = setTimeout(() => {
+            btnEl.classList.remove('trend-rail-btn--copied');
+            if (circle && origIcon) circle.innerHTML = origIcon;
+            if (label && origLabel) label.textContent = origLabel;
+        }, 1800);
     }
 
-    function fallbackCopy(text, okMsg) {
+    async function copyTrendShareLink(item, btnEl) {
+        if (!item) return;
+        const url = `${window.location.origin}/trend?id=${item.id}`;
+        const title = isVi() ? item.titleVi : item.titleEn;
+        const shareText = tr(`Tạo video AI "${title}" cực nhanh trên Nhay Cloud:`, `Create "${title}" AI video on Nhay Cloud:`);
+        const okMsg = tr('🔗 Đã sao chép link mẫu Trend!', '🔗 Trend link copied!');
+
+        // 1. Prefer native mobile share sheet (Zalo, Messenger, TikTok, Copy...) when available
+        const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        if (isCoarsePointer && typeof navigator.share === 'function') {
+            try {
+                await navigator.share({ title, text: shareText, url });
+                return;
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
+                // Fall through to clipboard copy if share sheet failed
+            }
+        }
+
+        // 2. Copy to clipboard + guaranteed visual confirmation
+        let copied = false;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            try {
+                await navigator.clipboard.writeText(url);
+                copied = true;
+            } catch (_) {}
+        }
+        if (!copied) {
+            copied = fallbackCopy(url);
+        }
+        flashShareSuccess(btnEl);
+        notify(copied ? okMsg : url);
+    }
+
+    function fallbackCopy(text) {
         try {
             const ta = document.createElement('textarea');
             ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.left = '-9999px';
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0;';
             document.body.appendChild(ta);
+            ta.focus();
             ta.select();
-            document.execCommand('copy');
+            ta.setSelectionRange(0, text.length);
+            const ok = document.execCommand('copy');
             document.body.removeChild(ta);
-            notify(okMsg);
+            return Boolean(ok);
         } catch (_) {
-            notify(text);
+            return false;
         }
     }
 
@@ -392,9 +495,10 @@
                 : `${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} · ${item.durationSec}s`;
             const priceCls = item.cost >= 20 ? 'trend-reel-tag trend-reel-tag--price20' : 'trend-reel-tag trend-reel-tag--price';
             const rankTag = idx < 3 ? `<span class="trend-reel-tag trend-reel-tag--hot">🔥 HOT #${idx + 1}</span>` : `<span class="trend-reel-tag">#${idx + 1}</span>`;
+            const landscapeCls = LANDSCAPE_TREND_IDS.has(Number(item.id)) ? ' is-landscape' : '';
 
             return `
-                <article class="trend-reel-slide" data-slide-idx="${idx}" data-trend-id="${item.id}">
+                <article class="trend-reel-slide${landscapeCls}" data-slide-idx="${idx}" data-trend-id="${item.id}">
                     <div class="trend-reel-media" data-action="toggle-play">
                         <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
                     </div>
@@ -490,7 +594,7 @@
                 }
             } else if (action === 'share') {
                 e.stopPropagation();
-                copyTrendShareLink(item);
+                copyTrendShareLink(item, actionEl);
             } else if (action === 'create') {
                 e.stopPropagation();
                 handleCreateTrendClick(item);
@@ -587,18 +691,24 @@
             renderFeedIfNeeded();
             updateFeedHudAuth();
 
+            // When user taps into Trend tab (real user gesture), enable sound immediately unless they explicitly muted
+            if (options.fromUserGesture && !_userMuted) {
+                _soundEnabled = true;
+                _waitingFirstGestureForSound = false;
+                updateAllSoundButtons();
+            }
+
             if (options.trendId) {
                 const targetIdx = _feedItems.findIndex((t) => Number(t.id) === Number(options.trendId));
                 if (targetIdx >= 0) {
                     _activeSlideIdx = targetIdx;
-                    requestAnimationFrame(() => scrollToSlide(targetIdx, false));
+                    scrollToSlide(targetIdx, false);
                 }
             }
 
             _isModalCoveringFeed = isAnyOverlayModalOpen();
-            requestAnimationFrame(() => {
-                syncVideoWindow(_activeSlideIdx);
-            });
+            // Run synchronously inside click gesture so mobile Safari/Chrome allow unmuted playback immediately!
+            syncVideoWindow(_activeSlideIdx);
         } else {
             pauseAllFeedVideos();
 
@@ -759,8 +869,19 @@
         });
 
         document.getElementById('bottom-tab-trend')?.addEventListener('click', () => {
-            switchNhayTab('trend', { pushHistory: true });
+            switchNhayTab('trend', { pushHistory: true, fromUserGesture: true });
         });
+
+        // On direct /trend cold load where autoplay-with-sound was blocked, auto-unmute on user's first touch/click
+        const unlockSoundOnFirstGesture = (e) => {
+            if (_activeTab !== 'trend' || !_waitingFirstGestureForSound || _userMuted) return;
+            if (e.target && e.target.closest('[data-action="toggle-sound"]')) return;
+            toggleSound(true, false);
+        };
+        const feedViewEl = document.getElementById('trend-feed-view');
+        if (feedViewEl) {
+            feedViewEl.addEventListener('pointerdown', unlockSoundOnFirstGesture, { passive: true });
+        }
 
         document.getElementById('bottom-tab-create')?.addEventListener('click', () => {
             handleCenterCreateClick();
