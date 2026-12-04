@@ -13,7 +13,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@300;400;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css?v=3">
     <link rel="stylesheet" href="trends-feature.css?v=6">
-    <link rel="stylesheet" href="/trend-feed.css?v=5">
+    <link rel="stylesheet" href="/trend-feed.css?v=6">
     <link rel="icon" href="favicon.ico" sizes="any">
     <link rel="icon" type="image/png" href="icon-32.png" sizes="32x32">
     <link rel="icon" type="image/png" href="icon-192.png" sizes="192x192">
@@ -153,12 +153,13 @@
 
     <div id="inapp-browser-modal" class="inapp-browser-modal" hidden role="dialog" aria-modal="true"
         aria-labelledby="inapp-browser-modal-title">
-        <div class="inapp-browser-modal__backdrop"></div>
+        <div class="inapp-browser-modal__backdrop" onclick="window.closeDismissibleInAppModal && window.closeDismissibleInAppModal()"></div>
         <div class="inapp-browser-modal__card">
+            <button type="button" class="inapp-browser-modal__close" onclick="window.closeDismissibleInAppModal && window.closeDismissibleInAppModal()" aria-label="Đóng">&times;</button>
             <div class="inapp-browser-modal__icon" aria-hidden="true">🌐</div>
             <h2 id="inapp-browser-modal-title" class="inapp-browser-modal__title"
                 data-i18n="modals.inapp_browser_title">Mở bằng Chrome hoặc Safari</h2>
-            <p class="inapp-browser-modal__text" data-i18n="modals.inapp_browser_hint">
+            <p id="inapp-browser-modal-text" class="inapp-browser-modal__text" data-i18n="modals.inapp_browser_hint">
                 Tải ảnh/video và thanh toán ổn định hơn trên Chrome hoặc Safari.
             </p>
             <p class="inapp-browser-modal__sub" data-i18n="modals.inapp_browser_sub">
@@ -1399,11 +1400,11 @@
     <script src="translations.js?v=2"></script>
     <script src="translations-locales.js"></script>
     <script src="trends-feature.js?v=9" defer></script>
-    <script src="/trend-feed.js?v=6" defer></script>
+    <script src="/trend-feed.js?v=7" defer></script>
     <!-- Supabase Auth & Data Layer (Shared AquaAI Project, isolated nhay_* tables) -->
     <script type="module">
         import { nhayApi, ADMIN_EMAILS } from "./supabase-client.js?v=3";
-        import { initAppLogic } from "./script.js?v=13";
+        import { initAppLogic } from "./script.js?v=14";
 
         window.nhayApi = nhayApi;
         window.ADMIN_EMAILS = ADMIN_EMAILS;

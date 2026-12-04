@@ -834,14 +834,25 @@ function showAdminAuthModal() {
     promptGoogleSignIn();
 }
 
+let _externalBrowserTargetUrl = null;
+
+function isOnTrendView() {
+    const curPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (curPath === '/trend') return true;
+    try {
+        if (new URLSearchParams(window.location.search).get('tab') === 'trend') return true;
+    } catch (_) {}
+    return Boolean(typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive());
+}
+
 function requiresExternalBrowser() {
     return !isStandaloneBrowser();
 }
 
-// --- In-app browser (TikTok / Facebook / …) ---
+// --- In-app browser (TikTok / Facebook / Zalo / …) ---
 function isInAppBrowser() {
     const ua = navigator.userAgent || navigator.vendor || window.opera || '';
-    return /TikTok|FBAV|FBAN|Instagram|Messenger|Line\/|WhatsApp|Telegram|MicroMessenger|Twitter|LinkedInApp/i.test(ua);
+    return /TikTok|BytedanceWebview|musical_ly|FBAV|FBAN|FBIOS|Instagram|Messenger|Zalo|Line\/|WhatsApp|Telegram|MicroMessenger|Twitter|LinkedInApp/i.test(ua);
 }
 
 function isStandaloneBrowser() {
@@ -867,7 +878,7 @@ function hideAuthLoading() {
     document.body.classList.remove('auth-loading-active');
 }
 
-function showExternalBrowserRequiredModal() {
+function showExternalBrowserRequiredModal(opts = {}) {
     if (!requiresExternalBrowser()) return;
     const authModal = document.getElementById('auth-modal');
     if (authModal) {
@@ -876,14 +887,32 @@ function showExternalBrowserRequiredModal() {
     }
     const modal = document.getElementById('inapp-browser-modal');
     if (!modal) return;
+
+    const dismissible = Boolean(opts && opts.dismissible);
+    modal.classList.toggle('inapp-browser-modal--dismissible', dismissible);
+    _externalBrowserTargetUrl = (opts && opts.targetUrl) ? String(opts.targetUrl) : null;
+
+    const textEl = document.getElementById('inapp-browser-modal-text');
     modal.hidden = false;
     document.body.classList.add('inapp-modal-open');
     applyTranslations();
+    if (textEl && opts && opts.desc) {
+        textEl.textContent = opts.desc;
+    }
 }
+
+window.closeDismissibleInAppModal = () => {
+    const modal = document.getElementById('inapp-browser-modal');
+    if (!modal || !modal.classList.contains('inapp-browser-modal--dismissible')) return;
+    modal.hidden = true;
+    modal.classList.remove('inapp-browser-modal--dismissible');
+    document.body.classList.remove('inapp-modal-open');
+    _externalBrowserTargetUrl = null;
+};
 
 function promptGoogleSignIn(opts = {}) {
     if (requiresExternalBrowser()) {
-        showExternalBrowserRequiredModal();
+        showExternalBrowserRequiredModal(opts || {});
         return;
     }
     const authModal = document.getElementById('auth-modal');
@@ -926,7 +955,7 @@ window.closeDismissibleAuthModal = () => {
 };
 
 window.copyPageLinkForExternal = async (url) => {
-    const link = url || window.location.href;
+    const link = url || _externalBrowserTargetUrl || window.location.href;
     try {
         if (navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(link);
@@ -970,7 +999,7 @@ async function copyPageLinkSilent(url) {
 }
 
 window.openExternalBrowser = async (targetUrl) => {
-    const url = targetUrl || window.location.href;
+    const url = targetUrl || _externalBrowserTargetUrl || window.location.href;
     const ua = navigator.userAgent || '';
     const isAndroid = /Android/i.test(ua);
     const isIOS = /iPhone|iPad|iPod/i.test(ua);
@@ -1015,8 +1044,10 @@ window.openExternalBrowser = async (targetUrl) => {
 
 // --- Browser Detection ---
 function detectInAppBrowser() {
-    if (requiresExternalBrowser()) {
-        showExternalBrowserRequiredModal();
+    // Allow TikTok / Facebook / Zalo in-app visitors to watch & swipe /trend freely;
+    // only prompt external Chrome/Safari when they actually tap Create / Sign In.
+    if (requiresExternalBrowser() && !isOnTrendView()) {
+        showExternalBrowserRequiredModal({ dismissible: false });
     }
 }
 
@@ -1569,10 +1600,23 @@ function navigateFromURLParam() {
 }
 
 function handleUserLoggedOut() {
-    const curPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-    const onTrendTab = (typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive()) || curPath === '/trend';
+    const onTrendTab = isOnTrendView();
     if (requiresExternalBrowser()) {
-        showExternalBrowserRequiredModal();
+        if (!onTrendTab) {
+            showExternalBrowserRequiredModal({ dismissible: false });
+        } else {
+            const inappModal = document.getElementById('inapp-browser-modal');
+            if (inappModal) {
+                inappModal.hidden = true;
+                inappModal.classList.remove('inapp-browser-modal--dismissible');
+                document.body.classList.remove('inapp-modal-open');
+            }
+            const authModal = document.getElementById('auth-modal');
+            if (authModal) {
+                authModal.style.display = 'none';
+                authModal.classList.remove('auth-modal--dismissible');
+            }
+        }
         const loginBtn = document.getElementById('login-btn');
         const loginSection = document.getElementById('login-section');
         if (loginBtn) loginBtn.style.display = 'none';

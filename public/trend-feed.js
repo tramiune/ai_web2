@@ -582,6 +582,23 @@
         }
     }
 
+    function buildExternalTrendUrl(trendId) {
+        try {
+            const url = new URL(window.location.href);
+            url.pathname = '/trend';
+            url.searchParams.delete('tab');
+            url.searchParams.delete('trend');
+            if (trendId) {
+                url.searchParams.set('id', String(trendId));
+            }
+            return url.toString();
+        } catch (_) {
+            return trendId
+                ? `${window.location.origin}/trend?id=${trendId}`
+                : `${window.location.origin}/trend`;
+        }
+    }
+
     function handleCreateTrendClick(item) {
         if (!item) return;
 
@@ -603,6 +620,7 @@
             if (typeof window.__nhayPromptAuthModal === 'function') {
                 window.__nhayPromptAuthModal({
                     dismissible: true,
+                    targetUrl: buildExternalTrendUrl(item.id),
                     desc: tr(
                         `Đăng nhập Google 3 giây để tạo mẫu «${item.titleVi}» (${item.cost} Coin).`,
                         `Sign in with Google to create "${item.titleEn}" (${item.cost} Coins).`
@@ -996,10 +1014,13 @@
         }
 
         if (nextTab === 'trend') {
-            // If guest had auth modal open when switching back to trend, dismiss it cleanly
+            // If guest had auth or in-app browser modal open when switching back to trend, dismiss it cleanly
             const authModal = document.getElementById('auth-modal');
             if (authModal && authModal.classList.contains('auth-modal--dismissible')) {
                 authModal.style.display = 'none';
+            }
+            if (typeof window.closeDismissibleInAppModal === 'function') {
+                window.closeDismissibleInAppModal();
             }
 
             renderFeedIfNeeded();
@@ -1055,6 +1076,7 @@
             if (typeof window.__nhayPromptAuthModal === 'function') {
                 window.__nhayPromptAuthModal({
                     dismissible: _activeTab === 'trend',
+                    targetUrl: _activeTab === 'trend' ? buildExternalTrendUrl(_feedItems[_activeSlideIdx]?.id) : undefined,
                     desc: tr(
                         'Đăng nhập Google 3 giây để tạo video Copy chuyển động AI.',
                         'Sign in with Google to create a new AI motion video.'
@@ -1231,7 +1253,10 @@
 
         document.getElementById('trend-hud-login-btn')?.addEventListener('click', () => {
             if (typeof window.__nhayPromptAuthModal === 'function') {
-                window.__nhayPromptAuthModal({ dismissible: true });
+                window.__nhayPromptAuthModal({
+                    dismissible: true,
+                    targetUrl: buildExternalTrendUrl(_feedItems[_activeSlideIdx]?.id),
+                });
             } else if (typeof window.loginUser === 'function') {
                 window.loginUser();
             }

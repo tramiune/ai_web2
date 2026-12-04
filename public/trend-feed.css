@@ -83,6 +83,23 @@ body.tab-trend-active .toast {
   display: inline-flex;
 }
 
+/* Make #inapp-browser-modal close button visible ONLY when triggered on-demand from Trend tab */
+#inapp-browser-modal .inapp-browser-modal__close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, transform 0.15s ease;
+}
+
+#inapp-browser-modal.inapp-browser-modal--dismissible .inapp-browser-modal__close {
+  display: inline-flex;
+}
+
+#inapp-browser-modal .inapp-browser-modal__close:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: scale(1.06);
+}
+
 /* ==========================================================================
    Bottom Navigation Bar: Home (left) — [ + ] (center) — Trend (right)
    ========================================================================== */
