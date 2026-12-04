@@ -1457,6 +1457,7 @@ async function handleUserLoggedIn(authUser) {
     await refreshStarterTopupEligibility();
     renderPricing();
 
+    window.updateInlineTopupBtnVisibility();
     loadMyOrders();
     loadMyTopups();
     navigateFromURLParam();
@@ -1553,6 +1554,7 @@ function handleUserLoggedOut() {
     referralEarningsUnsubscribe = null;
 
     dailyPromoRemaining = 0;
+    window.updateInlineTopupBtnVisibility();
     updateFirstOrderUI();
 
     // Home = My videos (dashboard sẽ hiện placeholder login-required)
@@ -2246,6 +2248,35 @@ window.openOrderModal = () => {
         content_type: 'product',
         content_ids: ['ai_video_generation']
     });
+};
+
+window.updateInlineTopupBtnVisibility = () => {
+    const btn = document.getElementById('home-topup-inline-btn');
+    if (!btn) return;
+    if (!currentUser?.uid) {
+        btn.style.display = '';
+        return;
+    }
+    const hasRows = typeof FB_CACHE !== 'undefined' && Array.isArray(FB_CACHE.myTopups);
+    let toppedUp = false;
+    if (hasRows) {
+        toppedUp = FB_CACHE.myTopups.some((item) => {
+            const st = String(item?.status || '').toLowerCase();
+            return st === 'approved' || st === 'success' || st === 'completed';
+        });
+        try {
+            if (toppedUp) {
+                localStorage.setItem(`has_approved_topup_${currentUser.uid}`, '1');
+            } else {
+                localStorage.removeItem(`has_approved_topup_${currentUser.uid}`);
+            }
+        } catch (_) {}
+    } else {
+        try {
+            toppedUp = localStorage.getItem(`has_approved_topup_${currentUser.uid}`) === '1';
+        } catch (_) {}
+    }
+    btn.style.display = toppedUp ? 'none' : '';
 };
 
 window.updateCoursePromoBtnVisibility = () => {
@@ -3880,6 +3911,7 @@ function loadMyTopups() {
 
     if (fbHas('myTopups')) {
         renderMyTopups();
+        window.updateInlineTopupBtnVisibility();
         return;
     }
 
@@ -3909,6 +3941,7 @@ function loadMyTopups() {
         });
         FB_CACHE.myTopups = rows || [];
         renderMyTopups();
+        window.updateInlineTopupBtnVisibility();
     }));
 }
 
