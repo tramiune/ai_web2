@@ -105,12 +105,12 @@ export default {
     if (url.pathname === '/trend/' && (method === 'GET' || method === 'HEAD')) {
       return Response.redirect(url.origin + '/trend' + url.search, 302);
     }
-    if (url.pathname === '/trend' && (method === 'GET' || method === 'HEAD') && env.ASSETS) {
+    if (url.pathname === '/trend' && (method === 'GET' || method === 'HEAD')) {
       const indexReq = new Request(new URL('/', url.origin), {
         method,
-        headers: request.headers,
+        headers: { Accept: 'text/html' },
       });
-      return env.ASSETS.fetch(indexReq);
+      return env.ASSETS ? env.ASSETS.fetch(indexReq) : fetch(indexReq);
     }
 
     // Static assets from public/ (with charset fix for prompt txt)
