@@ -12,8 +12,6 @@
     const PENDING_TREND_KEY = 'nhay_pending_trend_id';
     const PENDING_TTL_MS = 10 * 60 * 1000;
     const SWIPE_GUIDE_SEEN_KEY = 'nhay_trend_swipe_guide_seen_v1';
-    // Landscape 16:9 templates on R2 (1280x736 / 1056x608) — render with object-fit:contain over ambient backdrop so they never 3x-zoom blur
-    const LANDSCAPE_TREND_IDS = new Set([227, 226, 225, 244, 229, 246, 231, 241]);
 
     let _activeTab = 'home'; // 'home' | 'trend'
     let _feedItems = [];
@@ -21,6 +19,8 @@
     let _soundEnabled = true;
     let _userMuted = false;
     let _waitingFirstGestureForSound = false;
+    let _justUnlockedSoundAt = 0;
+    let _isPausedByUser = false;
     let _feedRendered = false;
     let _observer = null;
     let _swipeHintDismissed = false;
@@ -31,6 +31,14 @@
     let _prevCompletedIds = new Set();
     let _ordersBaselineReady = false;
     let _unreadCompletedCount = 0;
+
+    // Single persistent never-detached <video> player (guarantees iOS Safari/Chrome keep sound ON across all swipes!)
+    let _playerInitialized = false;
+    let _playerSlideIdx = -1;
+    let _playerUrl = '';
+    let _playSeq = 0;
+    let _scrollIdleTimer = null;
+    let _preloadVideoEl = null;
 
     function isVi() {
         const lang = (window.currentLang || document.documentElement.lang || 'vi').toLowerCase();
@@ -200,6 +208,104 @@
         });
     }
 
+    function getSharedPlayer() {
+        return document.getElementById('trend-shared-player');
+    }
+
+    function markActivePlayerReady() {
+        const player = getSharedPlayer();
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!player || !scroller) return;
+        if (_activeTab !== 'trend' || _playerSlideIdx !== _activeSlideIdx) return;
+        if (player.readyState < 2) return;
+
+        player.classList.add('is-ready');
+        const activeSlide = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${_activeSlideIdx}"]`);
+        if (activeSlide) activeSlide.classList.add('is-video-ready');
+    }
+
+    function initSharedPlayer() {
+        if (_playerInitialized) return;
+        const player = getSharedPlayer();
+        if (!player) return;
+        _playerInitialized = true;
+
+        player.loop = true;
+        player.playsInline = true;
+        player.setAttribute('playsinline', '');
+        player.setAttribute('webkit-playsinline', '');
+        player.preload = 'auto';
+
+        const onReady = () => {
+            markActivePlayerReady();
+            // Resume automatically once buffered if playback was waiting on network load
+            if (
+                _activeTab === 'trend' &&
+                !_isModalCoveringFeed &&
+                !document.hidden &&
+                !_isPausedByUser &&
+                _playerSlideIdx === _activeSlideIdx &&
+                player.paused
+            ) {
+                attemptPlaySharedPlayer();
+            }
+        };
+
+        player.addEventListener('loadeddata', onReady);
+        player.addEventListener('canplay', onReady);
+        player.addEventListener('playing', markActivePlayerReady);
+        player.addEventListener('timeupdate', () => {
+            if (player.currentTime > 0.01) markActivePlayerReady();
+        });
+    }
+
+    function warmPreloadNextSlide(centerIdx) {
+        const nextItem = _feedItems[centerIdx + 1];
+        if (!nextItem || !nextItem.videoUrl) return;
+        if (!_preloadVideoEl) {
+            _preloadVideoEl = document.createElement('video');
+            _preloadVideoEl.muted = true;
+            _preloadVideoEl.playsInline = true;
+            _preloadVideoEl.preload = 'auto';
+            _preloadVideoEl.setAttribute('aria-hidden', 'true');
+            _preloadVideoEl.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:-9999px;';
+            document.body.appendChild(_preloadVideoEl);
+        }
+        if (_preloadVideoEl.getAttribute('data-url') !== nextItem.videoUrl) {
+            _preloadVideoEl.setAttribute('data-url', nextItem.videoUrl);
+            _preloadVideoEl.src = nextItem.videoUrl;
+            try { _preloadVideoEl.load(); } catch (_) {}
+        }
+    }
+
+    function attemptPlaySharedPlayer() {
+        const player = getSharedPlayer();
+        if (!player) return;
+
+        const wantSound = _soundEnabled && !_userMuted;
+        player.muted = !wantSound;
+        if (wantSound) {
+            try { player.volume = 1; } catch (_) {}
+        }
+
+        const seq = ++_playSeq;
+        const p = player.play();
+        if (p && typeof p.catch === 'function') {
+            p.catch((err) => {
+                if (seq !== _playSeq) return; // Ignore stale promise from an earlier slide
+                const errName = err && err.name ? err.name : '';
+                // Only fall back to muted on genuine NotAllowedError (never on AbortError during fast swipes!)
+                if (errName === 'NotAllowedError' && !player.muted) {
+                    _soundEnabled = false;
+                    _waitingFirstGestureForSound = !_userMuted;
+                    updateAllSoundButtons();
+                    player.muted = true;
+                    player.play().catch(() => {});
+                }
+            });
+        }
+    }
+
     function toggleSound(forceOn, isExplicitUserAction = true) {
         _soundEnabled = typeof forceOn === 'boolean' ? forceOn : !_soundEnabled;
         if (isExplicitUserAction) {
@@ -210,122 +316,77 @@
         }
         updateAllSoundButtons();
 
-        const scroller = document.getElementById('trend-reel-scroller');
-        if (!scroller) return;
-        const activeSlide = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${_activeSlideIdx}"]`);
-        const vid = activeSlide?.querySelector('video.trend-reel-video');
-        if (vid) {
-            vid.muted = !_soundEnabled;
-            if (_soundEnabled) {
-                try { vid.volume = 1; } catch (_) {}
-            }
-            if (_soundEnabled && !activeSlide.classList.contains('is-paused')) {
-                const p = vid.play();
-                if (p && typeof p.catch === 'function') p.catch(() => {});
-            }
+        const player = getSharedPlayer();
+        if (!player) return;
+        player.muted = !_soundEnabled;
+        if (_soundEnabled) {
+            try { player.volume = 1; } catch (_) {}
+        }
+        if (_soundEnabled && _activeTab === 'trend' && !_isPausedByUser && !_isModalCoveringFeed) {
+            const p = player.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
         }
     }
 
     function pauseAllFeedVideos() {
-        const scroller = document.getElementById('trend-reel-scroller');
-        if (!scroller) return;
-        scroller.querySelectorAll('video.trend-reel-video').forEach((v) => {
-            try { v.pause(); } catch (_) {}
-        });
+        const player = getSharedPlayer();
+        if (player) {
+            try { player.pause(); } catch (_) {}
+        }
     }
 
     function syncVideoWindow(centerIdx) {
         const scroller = document.getElementById('trend-reel-scroller');
-        if (!scroller || !_feedItems.length) return;
+        const player = getSharedPlayer();
+        if (!scroller || !player || !_feedItems.length) return;
+
+        initSharedPlayer();
+        const item = _feedItems[centerIdx];
+        if (!item) return;
 
         const slides = scroller.querySelectorAll('.trend-reel-slide');
+        let activeSlide = null;
         slides.forEach((slide) => {
             const idx = Number(slide.getAttribute('data-slide-idx'));
-            const item = _feedItems[idx];
-            if (!item) return;
-
-            const media = slide.querySelector('.trend-reel-media');
-            let vid = media?.querySelector('video.trend-reel-video');
-            const dist = Math.abs(idx - centerIdx);
-
-            if (dist <= 1) {
-                if (!vid && media) {
-                    vid = document.createElement('video');
-                    vid.className = 'trend-reel-video';
-                    vid.src = item.videoUrl;
-                    vid.loop = true;
-                    vid.playsInline = true;
-                    vid.setAttribute('playsinline', '');
-                    vid.setAttribute('webkit-playsinline', '');
-                    vid.preload = idx === centerIdx ? 'auto' : 'metadata';
-                    vid.muted = idx === centerIdx ? !_soundEnabled : true;
-
-                    const markReady = () => {
-                        if (vid.videoWidth && vid.videoHeight) {
-                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
-                        }
-                        slide.classList.add('is-video-ready');
-                    };
-                    vid.addEventListener('loadedmetadata', () => {
-                        if (vid.videoWidth && vid.videoHeight) {
-                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
-                        }
-                    });
-                    vid.addEventListener('loadeddata', markReady, { once: true });
-                    vid.addEventListener('canplay', markReady, { once: true });
-                    vid.addEventListener('playing', markReady, { once: true });
-                    vid.addEventListener('timeupdate', () => {
-                        if (vid.currentTime > 0.01) markReady();
-                    }, { once: true });
-                    media.appendChild(vid);
-                }
-
-                if (vid) {
-                    if (vid.readyState >= 2) {
-                        if (vid.videoWidth && vid.videoHeight) {
-                            slide.classList.toggle('is-landscape', vid.videoWidth > vid.videoHeight * 1.08);
-                        }
-                        slide.classList.add('is-video-ready');
-                    }
-
-                    if (idx === centerIdx && _activeTab === 'trend' && !_isModalCoveringFeed && !document.hidden) {
-                        const wantSound = _soundEnabled && !_userMuted;
-                        vid.muted = !wantSound;
-                        if (wantSound) {
-                            try { vid.volume = 1; } catch (_) {}
-                        }
-                        slide.classList.remove('is-paused');
-                        const p = vid.play();
-                        if (p && typeof p.catch === 'function') {
-                            p.catch(() => {
-                                // Cold-load autoplay policy blocked unmuted play -> play muted & auto-unmute on first touch
-                                if (!vid.muted) {
-                                    _soundEnabled = false;
-                                    _waitingFirstGestureForSound = !_userMuted;
-                                    updateAllSoundButtons();
-                                    vid.muted = true;
-                                    vid.play().catch(() => {});
-                                }
-                            });
-                        }
-                    } else {
-                        try { vid.pause(); } catch (_) {}
-                        vid.muted = true;
-                        if (idx !== centerIdx) {
-                            try { vid.currentTime = 0; } catch (_) {}
-                            slide.classList.remove('is-paused');
-                        }
-                    }
-                }
-            } else if (vid) {
-                // Free video decoder outside active window (iOS Safari stability)
-                try { vid.pause(); } catch (_) {}
-                vid.removeAttribute('src');
-                try { vid.load(); } catch (_) {}
-                vid.remove();
+            if (idx === centerIdx) {
+                activeSlide = slide;
+            } else {
                 slide.classList.remove('is-video-ready', 'is-paused');
             }
         });
+
+        const urlChanged = _playerUrl !== item.videoUrl;
+        if (urlChanged) {
+            _playerUrl = item.videoUrl;
+            _playerSlideIdx = centerIdx;
+            _isPausedByUser = false;
+
+            if (activeSlide) activeSlide.classList.remove('is-video-ready', 'is-paused');
+            player.classList.remove('is-ready');
+
+            const backdrop = document.getElementById('trend-player-backdrop');
+            if (backdrop && item.posterUrl) {
+                backdrop.src = item.posterUrl;
+                backdrop.classList.add('is-visible');
+            }
+
+            player.src = item.videoUrl;
+            try { player.currentTime = 0; } catch (_) {}
+            warmPreloadNextSlide(centerIdx);
+        } else {
+            _playerSlideIdx = centerIdx;
+            if (player.readyState >= 2) {
+                markActivePlayerReady();
+            }
+        }
+
+        if (_activeTab === 'trend' && !_isModalCoveringFeed && !document.hidden) {
+            if (activeSlide) activeSlide.classList.remove('is-paused');
+            _isPausedByUser = false;
+            attemptPlaySharedPlayer();
+        } else {
+            try { player.pause(); } catch (_) {}
+        }
 
         updateHudCounter();
         updateDesktopArrows();
@@ -545,16 +606,20 @@
 
         scroller.innerHTML = _feedItems.map((item, idx) => {
             const title = isVi() ? item.titleVi : item.titleEn;
+            const desc = isVi()
+                ? (item.descVi || `Chỉ cần tải ${item.imageCount} ảnh lên — AI tự tạo video bắt trend dài ${item.durationSec}s siêu mượt.`)
+                : (item.descEn || `Upload ${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} and generate this ${item.durationSec}s AI trend video in seconds.`);
             const imgText = isVi()
                 ? `${item.imageCount} ảnh · ${item.durationSec}s`
                 : `${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} · ${item.durationSec}s`;
-            const priceCls = item.cost >= 20 ? 'trend-reel-tag trend-reel-tag--price20' : 'trend-reel-tag trend-reel-tag--price';
-            const rankTag = idx < 3 ? `<span class="trend-reel-tag trend-reel-tag--hot">🔥 HOT #${idx + 1}</span>` : `<span class="trend-reel-tag">#${idx + 1}</span>`;
-            const landscapeCls = LANDSCAPE_TREND_IDS.has(Number(item.id)) ? ' is-landscape' : '';
+            const rankTag = idx < 3
+                ? `<span class="trend-reel-tag trend-reel-tag--hot">HOT #${idx + 1}</span>`
+                : `<span class="trend-reel-tag">#${idx + 1}</span>`;
 
             return `
-                <article class="trend-reel-slide${landscapeCls}" data-slide-idx="${idx}" data-trend-id="${item.id}">
+                <article class="trend-reel-slide" data-slide-idx="${idx}" data-trend-id="${item.id}">
                     <div class="trend-reel-media" data-action="toggle-play">
+                        <img class="trend-reel-poster-bg" src="${item.posterUrl}" alt="" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async" aria-hidden="true">
                         <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
                     </div>
 
@@ -609,10 +674,10 @@
                     <div class="trend-reel-footer">
                         <div class="trend-reel-meta">
                             ${rankTag}
-                            <span class="trend-reel-tag">📷 ${imgText}</span>
-                            <span class="${priceCls}">💎 ${item.cost} Coin</span>
+                            <span class="trend-reel-tag">${imgText}</span>
                         </div>
                         <h2 class="trend-reel-title">${escapeHtml(title)}</h2>
+                        <p class="trend-reel-desc" data-action="toggle-desc">${escapeHtml(desc)}</p>
                         <button type="button" class="trend-reel-cta" data-action="create">
                             <svg class="trend-reel-cta__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
@@ -639,15 +704,29 @@
             dismissSwipeHint(true);
 
             if (action === 'toggle-play') {
-                const vid = slide.querySelector('video.trend-reel-video');
-                if (!vid) return;
-                if (vid.paused) {
-                    slide.classList.remove('is-paused');
-                    vid.play().catch(() => {});
-                } else {
-                    slide.classList.add('is-paused');
-                    vid.pause();
+                // If auto-muted on cold load, first tap turns sound ON instead of pausing!
+                if (_waitingFirstGestureForSound && !_userMuted) {
+                    _justUnlockedSoundAt = Date.now();
+                    toggleSound(true, false);
+                    return;
                 }
+                if (Date.now() - _justUnlockedSoundAt < 450) {
+                    return;
+                }
+                const player = getSharedPlayer();
+                if (!player || idx !== _activeSlideIdx) return;
+                if (player.paused) {
+                    _isPausedByUser = false;
+                    slide.classList.remove('is-paused');
+                    player.play().catch(() => {});
+                } else {
+                    _isPausedByUser = true;
+                    slide.classList.add('is-paused');
+                    player.pause();
+                }
+            } else if (action === 'toggle-desc') {
+                e.stopPropagation();
+                actionEl.classList.toggle('is-expanded');
             } else if (action === 'unmute') {
                 e.stopPropagation();
                 toggleSound(true);
@@ -675,7 +754,7 @@
                     const idx = Number(entry.target.getAttribute('data-slide-idx'));
                     if (Number.isFinite(idx) && idx !== _activeSlideIdx) {
                         _activeSlideIdx = idx;
-                        dismissSwipeHint();
+                        dismissSwipeHint(true);
                         syncVideoWindow(_activeSlideIdx);
                     }
                 }
@@ -687,7 +766,7 @@
 
         scroller.querySelectorAll('.trend-reel-slide').forEach((s) => _observer.observe(s));
 
-        // Dismiss first-time TikTok swipe guide immediately on first swipe / scroll / wheel
+        // Seamless poster reveal while actively dragging/scrolling + guaranteed settle sync
         let swipeTouchStartY = null;
         scroller.addEventListener('touchstart', (ev) => {
             if (ev.touches && ev.touches.length) {
@@ -703,9 +782,26 @@
             }
         }, { passive: true });
         scroller.addEventListener('scroll', () => {
+            const slideH = scroller.clientHeight || 1;
+            const offsetFromActive = Math.abs(scroller.scrollTop - (_activeSlideIdx * slideH));
             if (scroller.scrollTop > 18) {
                 dismissSwipeHint(true);
             }
+            if (offsetFromActive > 8) {
+                scroller.classList.add('is-scrolling');
+            }
+            clearTimeout(_scrollIdleTimer);
+            _scrollIdleTimer = setTimeout(() => {
+                scroller.classList.remove('is-scrolling');
+                const settled = Math.max(0, Math.min(_feedItems.length - 1, Math.round(scroller.scrollTop / slideH)));
+                if (settled !== _activeSlideIdx) {
+                    _activeSlideIdx = settled;
+                    dismissSwipeHint(true);
+                    syncVideoWindow(_activeSlideIdx);
+                } else {
+                    markActivePlayerReady();
+                }
+            }, 95);
         }, { passive: true });
         scroller.addEventListener('wheel', (ev) => {
             if (Math.abs(ev.deltaY) > 6) {
@@ -965,15 +1061,36 @@
             switchNhayTab('trend', { pushHistory: true, fromUserGesture: true });
         });
 
-        // On direct /trend cold load where autoplay-with-sound was blocked, auto-unmute on user's first touch/click
+        // On direct /trend cold load where autoplay-with-sound was blocked, auto-unmute on user's first tap/click
         const unlockSoundOnFirstGesture = (e) => {
             if (_activeTab !== 'trend' || !_waitingFirstGestureForSound || _userMuted) return;
             if (e.target && e.target.closest('[data-action="toggle-sound"]')) return;
-            toggleSound(true, false);
+            const player = getSharedPlayer();
+            if (!player) return;
+
+            _justUnlockedSoundAt = Date.now();
+            _soundEnabled = true;
+            _waitingFirstGestureForSound = false;
+            updateAllSoundButtons();
+            player.muted = false;
+            try { player.volume = 1; } catch (_) {}
+            const p = player.play();
+            if (p && typeof p.catch === 'function') {
+                p.catch((err) => {
+                    if (err && err.name === 'NotAllowedError') {
+                        _soundEnabled = false;
+                        _waitingFirstGestureForSound = !_userMuted;
+                        updateAllSoundButtons();
+                        player.muted = true;
+                        player.play().catch(() => {});
+                    }
+                });
+            }
         };
         const feedViewEl = document.getElementById('trend-feed-view');
         if (feedViewEl) {
-            feedViewEl.addEventListener('pointerdown', unlockSoundOnFirstGesture, { passive: true });
+            feedViewEl.addEventListener('touchend', unlockSoundOnFirstGesture, { passive: true });
+            feedViewEl.addEventListener('click', unlockSoundOnFirstGesture, true);
         }
 
         document.getElementById('bottom-tab-create')?.addEventListener('click', () => {

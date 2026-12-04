@@ -12,35 +12,217 @@
 
     // Exact 1 -> 26 order
     const TREND_TEMPLATES = [
-        { id: 262, titleVi: 'Trend Biến Hình Roly Poly - 8 Ảnh', titleEn: 'Roly Poly Transform (8 Photos)', imageCount: 8, durationSec: 15, cost: 20, timestamps: ['2.2', '4.1', '6.1', '10', '11.1', '13.1', '14.1'] },
-        { id: 257, titleVi: 'Trend Biến Hình Quạt Trần - 4 Ảnh', titleEn: 'Ceiling Fan Transform (4 Photos)', imageCount: 4, durationSec: 15, cost: 20, timestamps: ['5.8', '9.3', '13.1'] },
-        { id: 260, titleVi: 'Trend Biến Hình Thời Trang Lái Xe - 8 Ảnh', titleEn: 'Driving Fashion Transform (8 Photos)', imageCount: 8, durationSec: 15, cost: 20, timestamps: ['2.0', '4.0', '6.0', '8.0', '10.0', '12.0', '14.0'] },
-        { id: 227, titleVi: 'Trend Biến Hình 24 Trend Car Neymar', titleEn: '24 Trend Car Neymar', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 226, titleVi: 'Trend Haru Haru TikTok', titleEn: 'Haru Haru TikTok', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 225, titleVi: 'Trend 1 Người Với 2 Vạn Kỵ Binh', titleEn: '1 vs 20,000 Cavalry', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 228, titleVi: 'Trend Biến Hình Vắt Chân', titleEn: 'Leg Cross Transform', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 244, titleVi: 'Trend Biến Hình Thảm Đỏ', titleEn: 'Red Carpet Transform', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 239, titleVi: 'Trend Bị Cảnh Sát Mỹ Bắt', titleEn: 'US Police Arrest Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 229, titleVi: 'Trend Biến Hình Exo Mama', titleEn: 'EXO Mama Transform', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 242, titleVi: 'Trend Bật Nhảy Sút Bóng', titleEn: 'Jump Kick Soccer', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 243, titleVi: 'Trend Bắt Tay Cực Ngầu', titleEn: 'Cool Handshake Trend', imageCount: 1, durationSec: 5, cost: 10 },
-        { id: 234, titleVi: 'Trend Xé Giấy Biến Hình', titleEn: 'Paper Tear Transform', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 236, titleVi: 'Trend Gái Xinh Xem Bóng Đá', titleEn: 'Watching Football Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 237, titleVi: 'Trend Thang Cuốn Sang Chảnh', titleEn: 'Luxury Escalator Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 230, titleVi: 'Trend Vô Tình Gặp Lại', titleEn: 'Unexpected Reunion', imageCount: 1, durationSec: 15, cost: 20 },
-        { id: 232, titleVi: 'Trend Nhảy Mấy Thằng Tuất Bá Dơ', titleEn: 'Viral Street Dance', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 233, titleVi: 'Trend Gái Xinh Đi Tàu Điện', titleEn: 'Subway Beauty Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 235, titleVi: 'Trend Lùi Xe Tải', titleEn: 'Truck Reversing Trend', imageCount: 1, durationSec: 15, cost: 20 },
-        { id: 238, titleVi: 'Trend Vô Tình Lọt Camera', titleEn: 'Caught On Camera', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 245, titleVi: "Trend What's up Beijing", titleEn: "What's up Beijing", imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 246, titleVi: 'Trend Biến Hình 24 Car Neymar (Bản 2)', titleEn: '24 Car Neymar (Ver 2)', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 247, titleVi: 'Trend Iphone Cupid', titleEn: 'iPhone Cupid Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 231, titleVi: 'Trend Nàng Thơ', titleEn: 'Muse Aesthetic Trend', imageCount: 1, durationSec: 10, cost: 10 },
-        { id: 240, titleVi: 'Trend Nhảy Trên Sân Khấu', titleEn: 'Stage Dance Trend', imageCount: 1, durationSec: 15, cost: 20 },
-        { id: 241, titleVi: 'Trend Gái Xinh Nhảy Cận Camera', titleEn: 'Close-up Dance Trend', imageCount: 1, durationSec: 15, cost: 20 },
+        {
+            id: 262,
+            titleVi: 'Trend Biến Hình Roly Poly - 8 Ảnh',
+            titleEn: 'Roly Poly Transform (8 Photos)',
+            descVi: 'Biến hình liên tục 8 bộ outfit cực cuốn theo nhịp nhạc Roly Poly. Chỉ cần tải 8 ảnh của bạn lên là AI tự dựng mượt mà!',
+            descEn: 'Seamless 8-outfit transition synced to the Roly Poly beat. Upload 8 photos and let AI render the magic.',
+            imageCount: 8, durationSec: 15, cost: 20, timestamps: ['2.2', '4.1', '6.1', '10', '11.1', '13.1', '14.1']
+        },
+        {
+            id: 257,
+            titleVi: 'Trend Biến Hình Quạt Trần - 4 Ảnh',
+            titleEn: 'Ceiling Fan Transform (4 Photos)',
+            descVi: 'Mỗi lần cánh quạt trần xoay qua là đổi ngay 1 phong cách khác nhau siêu mượt — chỉ cần 4 ảnh chân dung.',
+            descEn: 'Switch between 4 stunning looks every time the ceiling fan sweeps past — just upload 4 portraits.',
+            imageCount: 4, durationSec: 15, cost: 20, timestamps: ['5.8', '9.3', '13.1']
+        },
+        {
+            id: 260,
+            titleVi: 'Trend Biến Hình Thời Trang Lái Xe - 8 Ảnh',
+            titleEn: 'Driving Fashion Transform (8 Photos)',
+            descVi: 'Góc quay trong xe sang chảnh, biến hình liên tiếp 8 outfit bắt mắt theo nhạc. Cực hợp khoe phong cách cá nhân!',
+            descEn: 'Stylish in-car POV transforming through 8 fashion outfits on beat. Perfect for showcasing your looks!',
+            imageCount: 8, durationSec: 15, cost: 20, timestamps: ['2.0', '4.0', '6.0', '8.0', '10.0', '12.0', '14.0']
+        },
+        {
+            id: 227,
+            titleVi: 'Trend Biến Hình 24 Trend Car Neymar',
+            titleEn: '24 Trend Car Neymar',
+            descVi: 'Hiệu ứng biến hình cạnh siêu xe phong cách Neymar cực ngầu, chuyển cảnh giật nhạc bắt mắt chỉ từ 1 ảnh duy nhất.',
+            descEn: 'Iconic Neymar supercar transition effect with high-energy beat cuts from just a single photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 226,
+            titleVi: 'Trend Haru Haru TikTok',
+            titleEn: 'Haru Haru TikTok',
+            descVi: 'Giai điệu Haru Haru huyền thoại kết hợp chuyển cảnh đậm chất điện ảnh. Tải 1 ảnh để hóa thân nhân vật chính!',
+            descEn: 'Nostalgic Haru Haru TikTok vibe with cinematic transitions. Upload 1 portrait to star in the scene!',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 225,
+            titleVi: 'Trend 1 Người Với 2 Vạn Kỵ Binh',
+            titleEn: '1 vs 20,000 Cavalry',
+            descVi: 'Hóa thân tướng lĩnh một mình đối đầu hai vạn kỵ binh cực hoành tráng chuẩn phim bom tấn — chỉ cần 1 ảnh rõ mặt.',
+            descEn: 'Stand alone before 20,000 charging cavalry in an epic blockbuster scene — just 1 clear photo needed.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 228,
+            titleVi: 'Trend Biến Hình Vắt Chân',
+            titleEn: 'Leg Cross Transform',
+            descVi: 'Động tác vắt chân thần thái biến hình siêu cuốn, lên dáng sang chảnh hút triệu view chỉ với 1 ảnh.',
+            descEn: 'Confident leg-cross pose transition with sleek vibe and viral pacing from just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 244,
+            titleVi: 'Trend Biến Hình Thảm Đỏ',
+            titleEn: 'Red Carpet Transform',
+            descVi: 'Tỏa sáng như ngôi sao bước lên thảm đỏ giữa ánh đèn flash săn ảnh rực rỡ — chỉ cần 1 ảnh chân dung.',
+            descEn: 'Walk the red carpet under dazzling paparazzi flashes like a superstar using just 1 portrait.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 239,
+            titleVi: 'Trend Bị Cảnh Sát Mỹ Bắt',
+            titleEn: 'US Police Arrest Trend',
+            descVi: 'Cảnh quay hài hước kiểu phim hành động Mỹ siêu chân thực, đảm bảo bạn bè xem xong cười xỉu — chỉ cần 1 ảnh.',
+            descEn: 'Hilarious Hollywood-style US police arrest skit that looks shockingly real — just 1 photo!',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 229,
+            titleVi: 'Trend Biến Hình Exo Mama',
+            titleEn: 'EXO Mama Transform',
+            descVi: 'Biến hình khí chất quyền lực theo nền nhạc EXO MAMA cực cháy, hiệu ứng điện ảnh sắc nét chỉ từ 1 ảnh.',
+            descEn: 'Dramatic dark-cinematic transformation set to EXO MAMA. Power vibe from just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 242,
+            titleVi: 'Trend Bật Nhảy Sút Bóng',
+            titleEn: 'Jump Kick Soccer',
+            descVi: 'Pha bật nhảy tung cú vô-lê sút bóng cháy lưới cực mãn nhãn cho tín đồ bóng đá — chỉ cần 1 ảnh của bạn.',
+            descEn: 'Gravity-defying bicycle-kick volley shot straight into the net — upload 1 photo to score!',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 243,
+            titleVi: 'Trend Bắt Tay Cực Ngầu',
+            titleEn: 'Cool Handshake Trend',
+            descVi: 'Cú bắt tay thần thái siêu chất, góc máy slow-motion cực điện ảnh gọn trong 5 giây — làm nhanh chỉ với 1 ảnh.',
+            descEn: 'Ultra-cool slow-motion handshake shot with cinematic framing in 5 crisp seconds from 1 photo.',
+            imageCount: 1, durationSec: 5, cost: 10
+        },
+        {
+            id: 234,
+            titleVi: 'Trend Xé Giấy Biến Hình',
+            titleEn: 'Paper Tear Transform',
+            descVi: 'Hiệu ứng xé giấy chuyển cảnh bất ngờ cực viral trên TikTok, giữ nét khuôn mặt tự nhiên chỉ từ 1 tấm ảnh.',
+            descEn: 'Viral paper-tear transition reveal keeping your natural facial details from just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 236,
+            titleVi: 'Trend Gái Xinh Xem Bóng Đá',
+            titleEn: 'Watching Football Trend',
+            descVi: 'Không khí cổ vũ trên khán đài sân vận động sôi động cực xinh và tự nhiên — chỉ cần tải 1 ảnh chân dung.',
+            descEn: 'Lively stadium-stand vibe cheering for the big match with natural lighting — just 1 portrait.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 237,
+            titleVi: 'Trend Thang Cuốn Sang Chảnh',
+            titleEn: 'Luxury Escalator Trend',
+            descVi: 'Góc quay thang cuốn trung tâm thương mại sang chảnh, ánh sáng lung linh chuẩn visual hút mắt từ 1 ảnh.',
+            descEn: 'Glamorous luxury mall escalator shot with dreamy lighting and effortless main-character energy.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 230,
+            titleVi: 'Trend Vô Tình Gặp Lại',
+            titleEn: 'Unexpected Reunion',
+            descVi: 'Khoảnh khắc vô tình chạm mặt đầy cảm xúc như phim ngôn tình, chuyển động tự nhiên dài 15s chỉ cần 1 ảnh.',
+            descEn: 'Emotional chance-encounter moment straight out of a romance drama — 15s smooth clip from 1 photo.',
+            imageCount: 1, durationSec: 15, cost: 20
+        },
+        {
+            id: 232,
+            titleVi: 'Trend Nhảy Mấy Thằng Tuất Bá Dơ',
+            titleEn: 'Viral Street Dance',
+            descVi: 'Vũ đạo đường phố hài hước cực bắt nhịp trend mạng xã hội, nhảy siêu dẻo và tự nhiên chỉ từ 1 ảnh.',
+            descEn: 'Hilarious viral street dance groove with snappy moves and hilarious energy from just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 233,
+            titleVi: 'Trend Gái Xinh Đi Tàu Điện',
+            titleEn: 'Subway Beauty Trend',
+            descVi: 'Phong cách nàng thơ trên chuyến tàu điện ánh chiều dịu nhẹ, trong trẻo và cuốn hút — chỉ cần 1 ảnh chân dung.',
+            descEn: 'Dreamy aesthetic subway ride with soft golden-hour glow — upload 1 portrait for instant vibes.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 235,
+            titleVi: 'Trend Lùi Xe Tải',
+            titleEn: 'Truck Reversing Trend',
+            descVi: 'Cảnh lùi xe tải siêu ngầu gây sốt TikTok, biểu cảm tự nhiên cùng góc quay chuyên nghiệp dài 15s từ 1 ảnh.',
+            descEn: 'Viral truck-reversing cinematic trend with crisp motion and confident attitude — 15s from 1 photo.',
+            imageCount: 1, durationSec: 15, cost: 20
+        },
+        {
+            id: 238,
+            titleVi: 'Trend Vô Tình Lọt Camera',
+            titleEn: 'Caught On Camera',
+            descVi: 'Khoảnh khắc vô tình lọt ống kính giữa phố đông vẫn nổi bật cực cuốn — tải 1 ảnh của bạn để bắt trend ngay.',
+            descEn: 'Candid caught-on-camera street moment where you effortlessly steal the spotlight — just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 245,
+            titleVi: "Trend What's up Beijing",
+            titleEn: "What's up Beijing",
+            descVi: 'Bắt trend "What\'s up Beijing" cực hot toàn cầu, thần thái tự tin và chuyển động siêu mượt chỉ cần 1 ảnh.',
+            descEn: 'Jump on the global "What\'s up Beijing" viral wave with smooth motion from just 1 photo.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 246,
+            titleVi: 'Trend Biến Hình 24 Car Neymar (Bản 2)',
+            titleEn: '24 Car Neymar (Ver 2)',
+            descVi: 'Phiên bản 2 của trend siêu xe Neymar với góc máy mới mạnh mẽ và hiệu ứng chuyển cảnh dồn dập cực cuốn.',
+            descEn: 'Version 2 of the viral Neymar supercar transition with fresh angles and punchy beat cuts.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 247,
+            titleVi: 'Trend Iphone Cupid',
+            titleEn: 'iPhone Cupid Trend',
+            descVi: 'Trend iPhone Cupid ngọt ngào, hiệu ứng dễ thương đang phủ sóng TikTok — chỉ cần 1 ảnh xinh là đủ.',
+            descEn: 'Sweet viral iPhone Cupid trend with playful charm taking over TikTok — just 1 photo needed.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 231,
+            titleVi: 'Trend Nàng Thơ',
+            titleEn: 'Muse Aesthetic Trend',
+            descVi: 'Không gian mộng mơ dịu dàng đậm chất nàng thơ điện ảnh, ánh sáng trong trẻo tôn trọn nhan sắc từ 1 ảnh.',
+            descEn: 'Soft poetic muse aesthetic with glowing cinematic light that flatters your portrait effortlessly.',
+            imageCount: 1, durationSec: 10, cost: 10
+        },
+        {
+            id: 240,
+            titleVi: 'Trend Nhảy Trên Sân Khấu',
+            titleEn: 'Stage Dance Trend',
+            descVi: 'Hóa thân idol tỏa sáng dưới ánh đèn sân khấu rực rỡ với vũ đạo cuốn hút dài 15s — chỉ cần 1 ảnh của bạn.',
+            descEn: 'Take center stage like a K-pop idol under dazzling spotlights with a full 15s dance routine.',
+            imageCount: 1, durationSec: 15, cost: 20
+        },
+        {
+            id: 241,
+            titleVi: 'Trend Gái Xinh Nhảy Cận Camera',
+            titleEn: 'Close-up Dance Trend',
+            descVi: 'Vũ đạo cận cảnh bắt trọn thần thái và biểu cảm ngọt ngào cực hút mắt dài 15s — tải 1 ảnh để tạo ngay.',
+            descEn: 'Close-up dance choreography capturing expressive charm and smooth rhythm — 15s from 1 photo.',
+            imageCount: 1, durationSec: 15, cost: 20
+        },
     ].map((item) => ({
         ...item,
-        posterUrl: `${R2_TREND_BASE}/${item.id}.jpg?v=2`,
+        posterUrl: `${R2_TREND_BASE}/${item.id}.jpg?v=3`,
         videoUrl: `${R2_TREND_BASE}/${item.id}.mp4?v=2`,
     }));
 
