@@ -101,16 +101,9 @@ export default {
       return new Response(upstream.body, { status: upstream.status, headers });
     }
 
-    // SPA route for /trend (normalize trailing slash so relative asset paths resolve cleanly to /)
+    // Normalize /trend/ -> /trend (public/trend.html is served natively at /trend by CF Static Assets)
     if (url.pathname === '/trend/' && (method === 'GET' || method === 'HEAD')) {
       return Response.redirect(url.origin + '/trend' + url.search, 302);
-    }
-    if (url.pathname === '/trend' && (method === 'GET' || method === 'HEAD')) {
-      const indexReq = new Request(new URL('/', url.origin), {
-        method,
-        headers: { Accept: 'text/html' },
-      });
-      return env.ASSETS ? env.ASSETS.fetch(indexReq) : fetch(indexReq);
     }
 
     // Static assets from public/ (with charset fix for prompt txt)
