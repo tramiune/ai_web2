@@ -447,7 +447,7 @@ body.tab-trend-active .toast {
   transition: opacity 0.2s ease;
 }
 
-.trend-player-backdrop.is-visible {
+.trend-player-layer.is-landscape .trend-player-backdrop.is-visible {
   opacity: 1;
 }
 
@@ -496,7 +496,7 @@ body.tab-trend-active .toast {
   cursor: pointer;
 }
 
-/* Blurred ambient fill behind contain-fitted poster (matches #trend-player-backdrop 1:1) */
+/* Blurred ambient fill ONLY for landscape 16:9 slides (portrait stays 100% full-bleed cover!) */
 .trend-reel-poster-bg {
   position: absolute;
   inset: 0;
@@ -505,37 +505,51 @@ body.tab-trend-active .toast {
   object-fit: cover;
   filter: blur(26px) brightness(0.34) saturate(1.18);
   transform: scale(1.16);
-  display: block;
+  display: none;
   z-index: 1;
   transition: opacity 0.16s ease;
 }
 
-/* Crisp native-aspect poster (zero zoom-blur, aligns pixel-for-pixel with #trend-shared-player) */
+.trend-reel-slide.is-landscape .trend-reel-poster-bg {
+  display: block;
+}
+
+/* Portrait: full-bleed edge-to-edge cover (no side/top bars); Landscape: sharp contain over ambient */
 .trend-reel-poster {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  object-position: center center;
+  object-fit: cover;
+  object-position: center 22%;
   image-rendering: -webkit-optimize-contrast;
   display: block;
   z-index: 2;
   transition: opacity 0.16s ease;
 }
 
-/* Single persistent <video> — ALWAYS native contain aspect (never 1.2x-3x zoom-blurred!) */
+.trend-reel-slide.is-landscape .trend-reel-poster {
+  object-fit: contain;
+  object-position: center center;
+}
+
+/* Single persistent <video> — full-bleed cover for portrait, sharp contain for landscape */
 .trend-reel-video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  object-position: center center;
+  object-fit: cover;
+  object-position: center 22%;
   display: block;
   z-index: 2;
   opacity: 0;
   transition: opacity 0.14s ease;
+}
+
+.trend-player-layer.is-landscape .trend-reel-video {
+  object-fit: contain;
+  object-position: center center;
 }
 
 .trend-reel-video.is-ready {

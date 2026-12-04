@@ -12,6 +12,8 @@
     const PENDING_TREND_KEY = 'nhay_pending_trend_id';
     const PENDING_TTL_MS = 10 * 60 * 1000;
     const SWIPE_GUIDE_SEEN_KEY = 'nhay_trend_swipe_guide_seen_v1';
+    // Landscape 16:9 templates on R2 (1280x736 / 1056x608) — only these use contain over ambient backdrop; portrait stays full-bleed cover
+    const LANDSCAPE_TREND_IDS = new Set([227, 226, 225, 244, 229, 246, 231, 241]);
 
     let _activeTab = 'home'; // 'home' | 'trend'
     let _feedItems = [];
@@ -251,6 +253,16 @@
             }
         };
 
+        player.addEventListener('loadedmetadata', () => {
+            if (player.videoWidth && player.videoHeight && _playerSlideIdx === _activeSlideIdx) {
+                const isLand = player.videoWidth > player.videoHeight * 1.08;
+                const layer = document.getElementById('trend-player-layer');
+                if (layer) layer.classList.toggle('is-landscape', isLand);
+                const scroller = document.getElementById('trend-reel-scroller');
+                const activeSlide = scroller?.querySelector(`.trend-reel-slide[data-slide-idx="${_activeSlideIdx}"]`);
+                if (activeSlide) activeSlide.classList.toggle('is-landscape', isLand);
+            }
+        });
         player.addEventListener('loadeddata', onReady);
         player.addEventListener('canplay', onReady);
         player.addEventListener('playing', markActivePlayerReady);
@@ -354,6 +366,10 @@
                 slide.classList.remove('is-video-ready', 'is-paused');
             }
         });
+
+        const isLandscape = LANDSCAPE_TREND_IDS.has(Number(item.id));
+        const playerLayer = document.getElementById('trend-player-layer');
+        if (playerLayer) playerLayer.classList.toggle('is-landscape', isLandscape);
 
         const urlChanged = _playerUrl !== item.videoUrl;
         if (urlChanged) {
@@ -615,9 +631,10 @@
             const rankTag = idx < 3
                 ? `<span class="trend-reel-tag trend-reel-tag--hot">HOT #${idx + 1}</span>`
                 : `<span class="trend-reel-tag">#${idx + 1}</span>`;
+            const landscapeCls = LANDSCAPE_TREND_IDS.has(Number(item.id)) ? ' is-landscape' : '';
 
             return `
-                <article class="trend-reel-slide" data-slide-idx="${idx}" data-trend-id="${item.id}">
+                <article class="trend-reel-slide${landscapeCls}" data-slide-idx="${idx}" data-trend-id="${item.id}">
                     <div class="trend-reel-media" data-action="toggle-play">
                         <img class="trend-reel-poster-bg" src="${item.posterUrl}" alt="" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async" aria-hidden="true">
                         <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
