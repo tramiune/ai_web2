@@ -1,0 +1,844 @@
+/**
+ * trend-feed.js — Nhay Cloud TikTok-style Bottom Bar (Home / + / Trend)
+ * + Full-Screen Vertical AI Trend Reel (/trend & /trend?id=<id>).
+ *
+ * Self-contained module for nhay.cloud (ai_web2).
+ * Reuses window.TREND_TEMPLATES, window.openTrendOrderModal, window.openOrderModal,
+ * window.openTopupModal, window.openAllTrendsModal from existing scripts.
+ */
+(function () {
+    'use strict';
+
+    const PENDING_TREND_KEY = 'nhay_pending_trend_id';
+    const PENDING_TTL_MS = 10 * 60 * 1000;
+
+    let _activeTab = 'home'; // 'home' | 'trend'
+    let _feedItems = [];
+    let _activeSlideIdx = 0;
+    let _soundEnabled = false;
+    let _feedRendered = false;
+    let _observer = null;
+    let _swipeHintDismissed = false;
+    let _modalWatchObserver = null;
+    let _isModalCoveringFeed = false;
+    let _prevCompletedIds = new Set();
+    let _ordersBaselineReady = false;
+    let _unreadCompletedCount = 0;
+
+    function isVi() {
+        const lang = (window.currentLang || document.documentElement.lang || 'vi').toLowerCase();
+        return lang.startsWith('vi');
+    }
+
+    function tr(vi, en) {
+        return isVi() ? vi : en;
+    }
+
+    function escapeHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function notify(msg) {
+        if (typeof window.showToast === 'function') {
+            window.showToast(msg);
+            return;
+        }
+        console.log('[TrendFeed]', msg);
+    }
+
+    function isTrendRoute() {
+        const p = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+        if (p === '/trend') return true;
+        try {
+            const params = new URLSearchParams(window.location.search);
+            return params.get('tab') === 'trend';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function getDeepLinkTrendId() {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            const raw = params.get('id') || params.get('trend');
+            const n = Number(raw);
+            return Number.isFinite(n) && n > 0 ? n : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function savePendingTrendId(trendId) {
+        try {
+            if (!trendId) {
+                localStorage.removeItem(PENDING_TREND_KEY);
+                return;
+            }
+            localStorage.setItem(PENDING_TREND_KEY, JSON.stringify({
+                id: Number(trendId),
+                ts: Date.now(),
+            }));
+        } catch (_) {}
+    }
+
+    function consumePendingTrendId() {
+        try {
+            const raw = localStorage.getItem(PENDING_TREND_KEY);
+            if (!raw) return null;
+            localStorage.removeItem(PENDING_TREND_KEY);
+            const parsed = JSON.parse(raw);
+            if (!parsed || !parsed.id || !parsed.ts) return null;
+            if ((Date.now() - Number(parsed.ts)) > PENDING_TTL_MS) return null;
+            return Number(parsed.id);
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function buildFeedItems() {
+        const base = Array.isArray(window.TREND_TEMPLATES) ? window.TREND_TEMPLATES.slice() : [];
+        if (!base.length) return [];
+        const deepId = getDeepLinkTrendId();
+        if (deepId) {
+            const idx = base.findIndex((t) => Number(t.id) === deepId);
+            if (idx > 0) {
+                const [picked] = base.splice(idx, 1);
+                base.unshift(picked);
+            }
+        }
+        return base;
+    }
+
+    function isUserLoggedIn() {
+        return Boolean(window.__currentUserData && window.__currentUserData.uid);
+    }
+
+    function isAnyOverlayModalOpen() {
+        const modalIds = [
+            'trend-order-modal',
+            'all-trends-modal',
+            'order-modal',
+            'topup-modal',
+            'pricing-modal',
+            'confirm-modal',
+            'auth-modal',
+            'video-viewer-modal',
+            'template-preview-modal',
+            'batch-channel-modal',
+            'course-intro-modal',
+        ];
+        for (let i = 0; i < modalIds.length; i++) {
+            const el = document.getElementById(modalIds[i]);
+            if (!el) continue;
+            if (el.hidden) continue;
+            const style = window.getComputedStyle(el);
+            if (style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || '1') > 0) {
+                return true;
+            }
+        }
+        const inapp = document.getElementById('inapp-browser-modal');
+        if (inapp && !inapp.hidden) return true;
+        return false;
+    }
+
+    function soundIconSvg(on) {
+        if (on) {
+            return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>`;
+        }
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>`;
+    }
+
+    function updateAllSoundButtons() {
+        const view = document.getElementById('trend-feed-view');
+        if (view) view.classList.toggle('is-sound-on', _soundEnabled);
+
+        document.querySelectorAll('.trend-rail-btn--sound').forEach((btn) => {
+            const circle = btn.querySelector('.trend-rail-btn__circle');
+            const label = btn.querySelector('.trend-rail-btn__label');
+            if (circle) circle.innerHTML = soundIconSvg(_soundEnabled);
+            if (label) label.textContent = _soundEnabled ? tr('Đang bật', 'Sound') : tr('Tắt tiếng', 'Muted');
+            btn.setAttribute('aria-pressed', _soundEnabled ? 'true' : 'false');
+        });
+    }
+
+    function toggleSound(forceOn) {
+        _soundEnabled = typeof forceOn === 'boolean' ? forceOn : !_soundEnabled;
+        updateAllSoundButtons();
+
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller) return;
+        const activeSlide = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${_activeSlideIdx}"]`);
+        const vid = activeSlide?.querySelector('video.trend-reel-video');
+        if (vid) {
+            vid.muted = !_soundEnabled;
+            if (_soundEnabled && vid.paused && !activeSlide.classList.contains('is-paused')) {
+                vid.play().catch(() => {});
+            }
+        }
+    }
+
+    function pauseAllFeedVideos() {
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller) return;
+        scroller.querySelectorAll('video.trend-reel-video').forEach((v) => {
+            try { v.pause(); } catch (_) {}
+        });
+    }
+
+    function syncVideoWindow(centerIdx) {
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller || !_feedItems.length) return;
+
+        const slides = scroller.querySelectorAll('.trend-reel-slide');
+        slides.forEach((slide) => {
+            const idx = Number(slide.getAttribute('data-slide-idx'));
+            const item = _feedItems[idx];
+            if (!item) return;
+
+            const media = slide.querySelector('.trend-reel-media');
+            let vid = media?.querySelector('video.trend-reel-video');
+            const dist = Math.abs(idx - centerIdx);
+
+            if (dist <= 1) {
+                if (!vid && media) {
+                    vid = document.createElement('video');
+                    vid.className = 'trend-reel-video';
+                    vid.src = item.videoUrl;
+                    vid.loop = true;
+                    vid.playsInline = true;
+                    vid.setAttribute('playsinline', '');
+                    vid.setAttribute('webkit-playsinline', '');
+                    vid.preload = idx === centerIdx ? 'auto' : 'metadata';
+                    vid.muted = idx === centerIdx ? !_soundEnabled : true;
+                    vid.addEventListener('canplay', () => {
+                        slide.classList.add('is-video-ready');
+                    }, { once: true });
+                    media.appendChild(vid);
+                }
+
+                if (vid) {
+                    if (idx === centerIdx && _activeTab === 'trend' && !_isModalCoveringFeed && !document.hidden) {
+                        vid.muted = !_soundEnabled;
+                        slide.classList.remove('is-paused');
+                        const p = vid.play();
+                        if (p && typeof p.catch === 'function') {
+                            p.catch(() => {
+                                // Browser autoplay policy blocked unmuted playback -> fallback muted cleanly
+                                if (!vid.muted) {
+                                    _soundEnabled = false;
+                                    updateAllSoundButtons();
+                                    vid.muted = true;
+                                    vid.play().catch(() => {});
+                                }
+                            });
+                        }
+                    } else {
+                        try { vid.pause(); } catch (_) {}
+                        vid.muted = true;
+                        if (idx !== centerIdx) {
+                            try { vid.currentTime = 0; } catch (_) {}
+                            slide.classList.remove('is-paused');
+                        }
+                    }
+                }
+            } else if (vid) {
+                // Free video decoder outside active window (iOS Safari stability)
+                try { vid.pause(); } catch (_) {}
+                vid.removeAttribute('src');
+                try { vid.load(); } catch (_) {}
+                vid.remove();
+                slide.classList.remove('is-video-ready', 'is-paused');
+            }
+        });
+
+        updateHudCounter();
+        updateDesktopArrows();
+    }
+
+    function updateHudCounter() {
+        const el = document.getElementById('trend-feed-counter');
+        if (el && _feedItems.length) {
+            el.textContent = `${_activeSlideIdx + 1} / ${_feedItems.length}`;
+        }
+    }
+
+    function updateDesktopArrows() {
+        const upBtn = document.getElementById('trend-arrow-up');
+        const downBtn = document.getElementById('trend-arrow-down');
+        if (upBtn) upBtn.disabled = _activeSlideIdx <= 0;
+        if (downBtn) downBtn.disabled = _activeSlideIdx >= (_feedItems.length - 1);
+    }
+
+    function scrollToSlide(idx, smooth = true) {
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller || !_feedItems.length) return;
+        const clamped = Math.max(0, Math.min(_feedItems.length - 1, idx));
+        const target = scroller.querySelector(`.trend-reel-slide[data-slide-idx="${clamped}"]`);
+        if (target) {
+            target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+        }
+    }
+
+    function dismissSwipeHint() {
+        if (_swipeHintDismissed) return;
+        _swipeHintDismissed = true;
+        const hint = document.getElementById('trend-swipe-hint');
+        if (hint) hint.classList.add('is-hidden');
+    }
+
+    function updateFeedHudAuth() {
+        const coinBtn = document.getElementById('trend-hud-coin-btn');
+        const loginBtn = document.getElementById('trend-hud-login-btn');
+        const coinVal = document.getElementById('trend-hud-coin-val');
+
+        const loggedIn = isUserLoggedIn();
+        if (coinBtn) coinBtn.style.display = loggedIn ? 'inline-flex' : 'none';
+        if (loginBtn) loginBtn.style.display = loggedIn ? 'none' : 'inline-flex';
+        if (coinVal && loggedIn) {
+            coinVal.textContent = String(Number(window.__currentUserData?.coins ?? 0));
+        }
+    }
+
+    function handleCreateTrendClick(item) {
+        if (!item) return;
+
+        // Track interest in Trend template
+        try {
+            if (typeof window.fbq === 'function') {
+                window.fbq('track', 'ViewContent', {
+                    content_name: item.titleVi,
+                    content_ids: [String(item.id)],
+                    content_type: 'ai_trend_template',
+                    value: item.cost * 1000,
+                    currency: 'VND',
+                });
+            }
+        } catch (_) {}
+
+        if (!isUserLoggedIn()) {
+            savePendingTrendId(item.id);
+            if (typeof window.__nhayPromptAuthModal === 'function') {
+                window.__nhayPromptAuthModal({
+                    dismissible: true,
+                    desc: tr(
+                        `Đăng nhập Google 3 giây để tạo mẫu «${item.titleVi}» (${item.cost} Coin).`,
+                        `Sign in with Google to create "${item.titleEn}" (${item.cost} Coins).`
+                    ),
+                });
+            } else if (typeof window.loginUser === 'function') {
+                window.loginUser();
+            }
+            return;
+        }
+
+        if (typeof window.openTrendOrderModal === 'function') {
+            window.openTrendOrderModal(item.id);
+        }
+    }
+
+    function copyTrendShareLink(item) {
+        const url = `${window.location.origin}/trend?id=${item.id}`;
+        const okMsg = tr('🔗 Đã copy link mẫu Trend này!', '🔗 Trend link copied!');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(() => notify(okMsg)).catch(() => {
+                fallbackCopy(url, okMsg);
+            });
+        } else {
+            fallbackCopy(url, okMsg);
+        }
+    }
+
+    function fallbackCopy(text, okMsg) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            notify(okMsg);
+        } catch (_) {
+            notify(text);
+        }
+    }
+
+    function renderFeedIfNeeded() {
+        if (_feedRendered) return;
+        const scroller = document.getElementById('trend-reel-scroller');
+        if (!scroller) return;
+
+        _feedItems = buildFeedItems();
+        if (!_feedItems.length) return;
+
+        scroller.innerHTML = _feedItems.map((item, idx) => {
+            const title = isVi() ? item.titleVi : item.titleEn;
+            const imgText = isVi()
+                ? `${item.imageCount} ảnh · ${item.durationSec}s`
+                : `${item.imageCount} ${item.imageCount > 1 ? 'photos' : 'photo'} · ${item.durationSec}s`;
+            const priceCls = item.cost >= 20 ? 'trend-reel-tag trend-reel-tag--price20' : 'trend-reel-tag trend-reel-tag--price';
+            const rankTag = idx < 3 ? `<span class="trend-reel-tag trend-reel-tag--hot">🔥 HOT #${idx + 1}</span>` : `<span class="trend-reel-tag">#${idx + 1}</span>`;
+
+            return `
+                <article class="trend-reel-slide" data-slide-idx="${idx}" data-trend-id="${item.id}">
+                    <div class="trend-reel-media" data-action="toggle-play">
+                        <img class="trend-reel-poster" src="${item.posterUrl}" alt="${escapeHtml(title)}" loading="${idx <= 2 ? 'eager' : 'lazy'}" decoding="async">
+                    </div>
+
+                    <div class="trend-reel-scrim-top"></div>
+                    <div class="trend-reel-scrim-bottom"></div>
+
+                    <div class="trend-reel-pause-indicator" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                    </div>
+
+                    <button type="button" class="trend-reel-unmute-chip" data-action="unmute">
+                        <span>🔊</span>
+                        <span>${tr('Chạm để bật âm thanh', 'Tap for sound')}</span>
+                    </button>
+
+                    <div class="trend-reel-rail">
+                        <button type="button" class="trend-rail-btn trend-rail-btn--sound" data-action="toggle-sound" aria-label="${tr('Bật/tắt tiếng', 'Toggle sound')}">
+                            <span class="trend-rail-btn__circle">${soundIconSvg(_soundEnabled)}</span>
+                            <span class="trend-rail-btn__label">${_soundEnabled ? tr('Đang bật', 'Sound') : tr('Tắt tiếng', 'Muted')}</span>
+                        </button>
+                        <button type="button" class="trend-rail-btn" data-action="open-grid" aria-label="${tr('Tất cả 26 mẫu', 'All 26 trends')}">
+                            <span class="trend-rail-btn__circle">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                                    <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                                    <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                                    <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                                </svg>
+                            </span>
+                            <span class="trend-rail-btn__label">${_feedItems.length} ${tr('mẫu', 'all')}</span>
+                        </button>
+                        <button type="button" class="trend-rail-btn" data-action="share" aria-label="${tr('Chia sẻ link mẫu', 'Share trend link')}">
+                            <span class="trend-rail-btn__circle">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="18" cy="5" r="3"></circle>
+                                    <circle cx="6" cy="12" r="3"></circle>
+                                    <circle cx="18" cy="19" r="3"></circle>
+                                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                                </svg>
+                            </span>
+                            <span class="trend-rail-btn__label">${tr('Chia sẻ', 'Share')}</span>
+                        </button>
+                    </div>
+
+                    <div class="trend-reel-footer">
+                        <div class="trend-reel-meta">
+                            ${rankTag}
+                            <span class="trend-reel-tag">📷 ${imgText}</span>
+                            <span class="${priceCls}">💎 ${item.cost} Coin</span>
+                        </div>
+                        <h2 class="trend-reel-title">${escapeHtml(title)}</h2>
+                        <button type="button" class="trend-reel-cta" data-action="create">
+                            <span>✨</span>
+                            <span>${tr(`Tạo video này · ${item.cost} Coin`, `Create this video · ${item.cost} Coins`)}</span>
+                        </button>
+                    </div>
+                </article>
+            `;
+        }).join('');
+
+        // Event delegation inside scroller
+        scroller.addEventListener('click', (e) => {
+            const actionEl = e.target.closest('[data-action]');
+            if (!actionEl) return;
+            const slide = actionEl.closest('.trend-reel-slide');
+            if (!slide) return;
+            const idx = Number(slide.getAttribute('data-slide-idx'));
+            const item = _feedItems[idx];
+            const action = actionEl.getAttribute('data-action');
+
+            if (action === 'toggle-play') {
+                const vid = slide.querySelector('video.trend-reel-video');
+                if (!vid) return;
+                if (vid.paused) {
+                    slide.classList.remove('is-paused');
+                    vid.play().catch(() => {});
+                } else {
+                    slide.classList.add('is-paused');
+                    vid.pause();
+                }
+            } else if (action === 'unmute') {
+                e.stopPropagation();
+                toggleSound(true);
+            } else if (action === 'toggle-sound') {
+                e.stopPropagation();
+                toggleSound();
+            } else if (action === 'open-grid') {
+                e.stopPropagation();
+                if (typeof window.openAllTrendsModal === 'function') {
+                    window.openAllTrendsModal();
+                }
+            } else if (action === 'share') {
+                e.stopPropagation();
+                copyTrendShareLink(item);
+            } else if (action === 'create') {
+                e.stopPropagation();
+                handleCreateTrendClick(item);
+            }
+        });
+
+        // Observe which slide is snapped in viewport
+        _observer = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+                if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+                    const idx = Number(entry.target.getAttribute('data-slide-idx'));
+                    if (Number.isFinite(idx) && idx !== _activeSlideIdx) {
+                        _activeSlideIdx = idx;
+                        dismissSwipeHint();
+                        syncVideoWindow(_activeSlideIdx);
+                    }
+                }
+            });
+        }, {
+            root: scroller,
+            threshold: [0.6],
+        });
+
+        scroller.querySelectorAll('.trend-reel-slide').forEach((s) => _observer.observe(s));
+
+        // Auto-hide swipe hint after 4.5s
+        setTimeout(dismissSwipeHint, 4500);
+
+        _feedRendered = true;
+        updateAllSoundButtons();
+        updateHudCounter();
+        updateDesktopArrows();
+    }
+
+    function updateBottomBarState() {
+        document.querySelectorAll('#app-bottom-nav .app-bottom-nav__tab').forEach((btn) => {
+            const tab = btn.getAttribute('data-tab');
+            const active = tab === _activeTab;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-current', active ? 'page' : 'false');
+        });
+
+        if (_activeTab === 'home') {
+            _unreadCompletedCount = 0;
+            refreshHomeOrderBadge();
+        }
+    }
+
+    function updateUrlForTab(tab, pushHistory) {
+        try {
+            const url = new URL(window.location.href);
+            const curPath = (url.pathname || '/').replace(/\/+$/, '') || '/';
+            if (tab === 'trend') {
+                url.searchParams.delete('tab');
+                if (curPath !== '/trend') {
+                    const nextUrl = '/trend' + (url.search || '');
+                    if (pushHistory) window.history.pushState({ nhayTab: 'trend' }, '', nextUrl);
+                    else window.history.replaceState({ nhayTab: 'trend' }, '', nextUrl);
+                }
+            } else {
+                url.searchParams.delete('tab');
+                url.searchParams.delete('id');
+                url.searchParams.delete('trend');
+                if (curPath === '/trend') {
+                    const nextUrl = '/' + (url.search || '');
+                    if (pushHistory) window.history.pushState({ nhayTab: 'home' }, '', nextUrl);
+                    else window.history.replaceState({ nhayTab: 'home' }, '', nextUrl);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function switchNhayTab(tab, opts) {
+        const options = opts || {};
+        const nextTab = tab === 'trend' ? 'trend' : 'home';
+        const view = document.getElementById('trend-feed-view');
+
+        _activeTab = nextTab;
+        document.body.classList.toggle('tab-trend-active', nextTab === 'trend');
+        if (view) view.classList.toggle('is-active', nextTab === 'trend');
+        updateBottomBarState();
+
+        if (options.syncUrl !== false) {
+            updateUrlForTab(nextTab, Boolean(options.pushHistory));
+        }
+
+        if (nextTab === 'trend') {
+            // If guest had auth modal open when switching back to trend, dismiss it cleanly
+            const authModal = document.getElementById('auth-modal');
+            if (authModal && authModal.classList.contains('auth-modal--dismissible')) {
+                authModal.style.display = 'none';
+            }
+
+            renderFeedIfNeeded();
+            updateFeedHudAuth();
+
+            if (options.trendId) {
+                const targetIdx = _feedItems.findIndex((t) => Number(t.id) === Number(options.trendId));
+                if (targetIdx >= 0) {
+                    _activeSlideIdx = targetIdx;
+                    requestAnimationFrame(() => scrollToSlide(targetIdx, false));
+                }
+            }
+
+            _isModalCoveringFeed = isAnyOverlayModalOpen();
+            requestAnimationFrame(() => {
+                syncVideoWindow(_activeSlideIdx);
+            });
+        } else {
+            pauseAllFeedVideos();
+
+            if (typeof window.showDashboard === 'function' && isUserLoggedIn()) {
+                window.showDashboard();
+            }
+
+            // If user is NOT logged in and switches to Home, prompt Google login (normal Home behavior)
+            if (!isUserLoggedIn() && typeof window.__nhayPromptAuthModal === 'function') {
+                window.__nhayPromptAuthModal({ dismissible: false });
+            }
+
+            if (options.scrollToOrders) {
+                setTimeout(() => {
+                    const ordersGrid = document.getElementById('my-orders-grid');
+                    if (ordersGrid) {
+                        ordersGrid.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                }, 120);
+            }
+        }
+    }
+
+    function handleCenterCreateClick() {
+        pauseAllFeedVideos();
+        if (!isUserLoggedIn()) {
+            window.pendingAction = 'openOrderModal';
+            if (typeof window.__nhayPromptAuthModal === 'function') {
+                window.__nhayPromptAuthModal({
+                    dismissible: _activeTab === 'trend',
+                    desc: tr(
+                        'Đăng nhập Google 3 giây để tạo video Copy chuyển động AI.',
+                        'Sign in with Google to create a new AI motion video.'
+                    ),
+                });
+            } else if (typeof window.loginUser === 'function') {
+                window.loginUser();
+            }
+            return;
+        }
+
+        if (typeof window.openOrderModal === 'function') {
+            window.openOrderModal();
+        }
+    }
+
+    let _processingCount = 0;
+
+    function refreshHomeOrderBadge() {
+        const badge = document.getElementById('bottom-nav-home-badge');
+        if (!badge) return;
+
+        if (_unreadCompletedCount > 0 && _activeTab === 'trend') {
+            badge.textContent = '✓';
+            badge.classList.add('is-visible', 'is-ready');
+            return;
+        }
+        badge.classList.remove('is-ready');
+        if (_processingCount > 0) {
+            badge.textContent = String(_processingCount);
+            badge.classList.add('is-visible');
+        } else {
+            badge.textContent = '';
+            badge.classList.remove('is-visible');
+        }
+    }
+
+    function wireOrderSync() {
+        // Track processing / newly completed orders for Home tab badge
+        window.addEventListener('nhay:orders-updated', (ev) => {
+            const orders = ev?.detail?.orders || [];
+            let active = 0;
+            const currentCompleted = new Set();
+
+            orders.forEach((o) => {
+                const st = String(o.status || '').toLowerCase();
+                if (st === 'pending' || st === 'processing' || st === 'queued' || st === 'submitted') {
+                    active++;
+                } else if (st === 'completed' || st === 'done' || st === 'success') {
+                    currentCompleted.add(o.id);
+                    if (_ordersBaselineReady && !_prevCompletedIds.has(o.id) && _activeTab === 'trend') {
+                        _unreadCompletedCount++;
+                    }
+                }
+            });
+
+            _processingCount = active;
+            _prevCompletedIds = currentCompleted;
+            _ordersBaselineReady = true;
+            refreshHomeOrderBadge();
+        });
+
+        // Confirmed choice (2.a): Immediately switch to Home & scroll to orders when a Trend order succeeds
+        window.addEventListener('nhay:trend-order-created', () => {
+            if (_activeTab === 'trend') {
+                switchNhayTab('home', { pushHistory: true, scrollToOrders: true });
+            }
+        });
+    }
+
+    function wireModalVideoPauseWatcher() {
+        const checkModals = () => {
+            const nowOpen = isAnyOverlayModalOpen();
+            if (nowOpen === _isModalCoveringFeed) return;
+            _isModalCoveringFeed = nowOpen;
+            if (_activeTab !== 'trend') return;
+
+            if (nowOpen) {
+                pauseAllFeedVideos();
+            } else {
+                syncVideoWindow(_activeSlideIdx);
+            }
+        };
+
+        _modalWatchObserver = new MutationObserver(checkModals);
+        _modalWatchObserver.observe(document.body, {
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'hidden', 'class'],
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (_activeTab !== 'trend') return;
+            if (document.hidden) pauseAllFeedVideos();
+            else if (!_isModalCoveringFeed) syncVideoWindow(_activeSlideIdx);
+        });
+    }
+
+    function wireKeyboardAndArrows() {
+        document.getElementById('trend-arrow-up')?.addEventListener('click', () => {
+            dismissSwipeHint();
+            scrollToSlide(_activeSlideIdx - 1, true);
+        });
+        document.getElementById('trend-arrow-down')?.addEventListener('click', () => {
+            dismissSwipeHint();
+            scrollToSlide(_activeSlideIdx + 1, true);
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (_activeTab !== 'trend' || _isModalCoveringFeed) return;
+            if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+                e.preventDefault();
+                dismissSwipeHint();
+                scrollToSlide(_activeSlideIdx + 1, true);
+            } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+                e.preventDefault();
+                dismissSwipeHint();
+                scrollToSlide(_activeSlideIdx - 1, true);
+            }
+        });
+    }
+
+    function wireHudAndBottomNav() {
+        document.body.classList.add('has-bottom-nav');
+
+        document.getElementById('bottom-tab-home')?.addEventListener('click', () => {
+            switchNhayTab('home', { pushHistory: true });
+        });
+
+        document.getElementById('bottom-tab-trend')?.addEventListener('click', () => {
+            switchNhayTab('trend', { pushHistory: true });
+        });
+
+        document.getElementById('bottom-tab-create')?.addEventListener('click', () => {
+            handleCenterCreateClick();
+        });
+
+        document.getElementById('trend-hud-coin-btn')?.addEventListener('click', () => {
+            if (typeof window.openTopupModal === 'function') window.openTopupModal();
+        });
+
+        document.getElementById('trend-hud-login-btn')?.addEventListener('click', () => {
+            if (typeof window.__nhayPromptAuthModal === 'function') {
+                window.__nhayPromptAuthModal({ dismissible: true });
+            } else if (typeof window.loginUser === 'function') {
+                window.loginUser();
+            }
+        });
+
+        // Keep coin HUD synced with navbar coin balance updates
+        const navCoin = document.getElementById('coin-balance');
+        if (navCoin) {
+            const coinObs = new MutationObserver(() => {
+                const val = document.getElementById('trend-hud-coin-val');
+                if (val) val.textContent = navCoin.textContent || '0';
+                updateFeedHudAuth();
+            });
+            coinObs.observe(navCoin, { childList: true, characterData: true, subtree: true });
+        }
+
+        // Sync auth changes
+        const tryAttachAuth = () => {
+            if (!window.nhayApi || typeof window.nhayApi.onAuthChange !== 'function') return false;
+            window.nhayApi.onAuthChange(() => {
+                setTimeout(updateFeedHudAuth, 150);
+                setTimeout(updateFeedHudAuth, 800);
+            });
+            return true;
+        };
+        if (!tryAttachAuth()) {
+            let tries = 0;
+            const t = setInterval(() => {
+                tries++;
+                if (tryAttachAuth() || tries > 30) clearInterval(t);
+            }, 250);
+        }
+
+        // Browser Back / Forward sync
+        window.addEventListener('popstate', () => {
+            const target = isTrendRoute() ? 'trend' : 'home';
+            if (target !== _activeTab) {
+                switchNhayTab(target, { syncUrl: false });
+            }
+        });
+    }
+
+    function init() {
+        wireHudAndBottomNav();
+        wireOrderSync();
+        wireModalVideoPauseWatcher();
+        wireKeyboardAndArrows();
+
+        // Check initial route (/trend or ?tab=trend)
+        if (isTrendRoute()) {
+            switchNhayTab('trend', { syncUrl: false });
+        } else {
+            updateBottomBarState();
+        }
+    }
+
+    // Public helpers for script.js & trends-feature.js
+    window.switchNhayTab = switchNhayTab;
+    window.isNhayTrendTabActive = () => _activeTab === 'trend' || isTrendRoute();
+    window.consumeNhayPendingTrendId = consumePendingTrendId;
+    window.saveNhayPendingTrendId = savePendingTrendId;
+    window.refreshNhayTrendHud = updateFeedHudAuth;
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();

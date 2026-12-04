@@ -1,0 +1,821 @@
+/* ==========================================================================
+   Nhay Cloud — TikTok-style Bottom Bar (Home / + / Trend) & Full-Screen Feed
+   ========================================================================== */
+
+:root {
+  --nhay-bottom-nav-h: 58px;
+  --nhay-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nhay-bottom-total: calc(var(--nhay-bottom-nav-h) + var(--nhay-safe-bottom));
+}
+
+/* Keep Home page & footer cleanly clear of the fixed bottom bar */
+body.has-bottom-nav:not(.tab-trend-active) {
+  padding-bottom: calc(var(--nhay-bottom-total) + 18px);
+}
+
+body.has-bottom-nav.tab-trend-active {
+  overflow: hidden !important;
+  height: 100dvh;
+  background: #05060b;
+}
+
+/* Shift Zalo/Telegram FABs above mobile bottom bar on Home; hide completely on Trend */
+@media (max-width: 768px) {
+  body.has-bottom-nav:not(.tab-trend-active) .support-fabs {
+    bottom: calc(var(--nhay-bottom-total) + 14px) !important;
+    right: 14px !important;
+  }
+}
+
+body.tab-trend-active .support-fabs {
+  display: none !important;
+}
+
+/* Make #auth-modal close button visible ONLY when opened on-demand from Trend tab */
+.auth-modal-close-btn {
+  display: none;
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e5e7eb;
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, transform 0.15s ease;
+  z-index: 5;
+}
+
+.auth-modal-close-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: scale(1.06);
+}
+
+#auth-modal.auth-modal--dismissible .auth-modal-close-btn {
+  display: inline-flex;
+}
+
+/* ==========================================================================
+   Bottom Navigation Bar: Home (left) — [ + ] (center) — Trend (right)
+   ========================================================================== */
+.app-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1300;
+  height: var(--nhay-bottom-total);
+  padding: 0 12px var(--nhay-safe-bottom);
+  background: rgba(8, 10, 18, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.45);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-bottom-nav__tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 48px;
+  padding: 4px 12px;
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.58);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  border-radius: 12px;
+  transition: color 0.18s ease, transform 0.15s ease, background 0.18s ease;
+}
+
+.app-bottom-nav__tab:active {
+  transform: scale(0.94);
+}
+
+.app-bottom-nav__icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+
+.app-bottom-nav__tab svg {
+  width: 22px;
+  height: 22px;
+  transition: transform 0.2s ease, stroke 0.2s ease, fill 0.2s ease;
+}
+
+.app-bottom-nav__tab.is-active {
+  color: #ffffff;
+}
+
+.app-bottom-nav__tab.is-active[data-tab="home"] svg {
+  color: #38bdf8;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.45));
+}
+
+.app-bottom-nav__tab.is-active[data-tab="trend"] svg {
+  color: #fb7185;
+  filter: drop-shadow(0 0 8px rgba(251, 113, 133, 0.55));
+}
+
+.app-bottom-nav__tab.is-active .app-bottom-nav__label {
+  font-weight: 700;
+}
+
+/* Badge on Home (active/completed orders) or Trend (HOT dot) */
+.app-bottom-nav__badge {
+  position: absolute;
+  top: -4px;
+  right: -8px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 16px;
+  text-align: center;
+  color: #090b12;
+  background: #facc15;
+  border: 1.5px solid #080a12;
+  box-shadow: 0 2px 8px rgba(250, 204, 21, 0.45);
+  display: none;
+}
+
+.app-bottom-nav__badge.is-visible {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-bottom-nav__badge.is-ready {
+  background: #22c55e;
+  color: #04130a;
+  box-shadow: 0 2px 10px rgba(34, 197, 94, 0.55);
+  animation: nhayBadgePulse 1.6s ease-in-out infinite;
+}
+
+.app-bottom-nav__dot-hot {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #fb7185, #f97316);
+  border: 1.5px solid #080a12;
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.75);
+}
+
+.app-bottom-nav__tab.is-active .app-bottom-nav__dot-hot {
+  display: none;
+}
+
+@keyframes nhayBadgePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.16); }
+}
+
+/* Center TikTok-style [ + ] Create Video Button */
+.app-bottom-nav__create {
+  position: relative;
+  width: 54px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-bottom-nav__create::before,
+.app-bottom-nav__create::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 44px;
+  border-radius: 11px;
+  transition: transform 0.18s ease;
+}
+
+.app-bottom-nav__create::before {
+  left: 1px;
+  background: #00f2fe;
+}
+
+.app-bottom-nav__create::after {
+  right: 1px;
+  background: #ff2a6d;
+}
+
+.app-bottom-nav__create-core {
+  position: relative;
+  z-index: 2;
+  width: 44px;
+  height: 36px;
+  border-radius: 11px;
+  background: #ffffff;
+  color: #090b12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.app-bottom-nav__create-core svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2.8;
+}
+
+.app-bottom-nav__create:hover {
+  transform: scale(1.06);
+}
+
+.app-bottom-nav__create:active {
+  transform: scale(0.93);
+}
+
+/* Desktop Floating Dock Look (> 768px) */
+@media (min-width: 769px) {
+  .app-bottom-nav {
+    left: 50%;
+    right: auto;
+    bottom: 14px;
+    transform: translateX(-50%);
+    width: 336px;
+    height: 58px;
+    padding: 0 14px;
+    border-radius: 22px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(11, 14, 24, 0.9);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.55),
+      0 0 0 1px rgba(0, 242, 254, 0.08);
+  }
+
+  body.has-bottom-nav:not(.tab-trend-active) {
+    padding-bottom: 92px;
+  }
+}
+
+/* ==========================================================================
+   Full-Screen Trend Feed View (TikTok Vertical Reel)
+   ========================================================================== */
+.trend-feed-view {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--nhay-bottom-total);
+  z-index: 1200;
+  background: #05060b;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.trend-feed-view.is-active {
+  display: flex;
+}
+
+/* Top Floating Translucent HUD */
+.trend-feed-hud {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: 14px;
+  right: 14px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.trend-feed-hud__left,
+.trend-feed-hud__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.trend-feed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(8, 10, 18, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.trend-feed-pill--btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 0.15s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.trend-feed-pill--btn:hover {
+  background: rgba(15, 20, 36, 0.8);
+  border-color: rgba(0, 242, 254, 0.45);
+}
+
+.trend-feed-pill--btn:active {
+  transform: scale(0.95);
+}
+
+.trend-feed-pill--login {
+  background: linear-gradient(135deg, rgba(0, 242, 254, 0.22), rgba(168, 85, 247, 0.35));
+  border-color: rgba(0, 242, 254, 0.45);
+}
+
+.trend-feed-coin-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #00f2fe, #a855f7);
+  color: #060912;
+  font-size: 0.85rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.trend-feed-counter {
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reel Scroll-Snap Stage */
+.trend-reel-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.trend-reel-scroller {
+  width: 100%;
+  height: 100%;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scroll-snap-type: y mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  background: #000;
+}
+
+.trend-reel-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.trend-reel-slide {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  overflow: hidden;
+  background: #05060b;
+}
+
+.trend-reel-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  cursor: pointer;
+}
+
+.trend-reel-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.trend-reel-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.trend-reel-slide.is-video-ready .trend-reel-video {
+  opacity: 1;
+}
+
+/* Top & Bottom Gradient Scrims for crisp readability */
+.trend-reel-scrim-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 112px;
+  background: linear-gradient(to bottom, rgba(4, 6, 12, 0.72) 0%, rgba(4, 6, 12, 0) 100%);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.trend-reel-scrim-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 46%;
+  min-height: 220px;
+  background: linear-gradient(
+    to top,
+    rgba(4, 6, 12, 0.94) 0%,
+    rgba(4, 6, 12, 0.68) 46%,
+    rgba(4, 6, 12, 0.2) 78%,
+    rgba(4, 6, 12, 0) 100%
+  );
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Tap-to-Pause Center Indicator */
+.trend-reel-pause-indicator {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.8);
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: rgba(8, 10, 18, 0.58);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 12;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.trend-reel-slide.is-paused .trend-reel-pause-indicator {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.trend-reel-pause-indicator svg {
+  width: 30px;
+  height: 30px;
+  margin-left: 3px;
+}
+
+/* Floating Unmute Hint Chip (visible while muted) */
+.trend-reel-unmute-chip {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 56px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 10, 18, 0.68);
+  backdrop-filter: blur(10px);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  transition: opacity 0.2s ease, transform 0.15s ease;
+}
+
+.trend-reel-unmute-chip:active {
+  transform: translateX(-50%) scale(0.95);
+}
+
+.trend-feed-view.is-sound-on .trend-reel-unmute-chip {
+  display: none;
+}
+
+/* Right Action Rail (TikTok-style vertical icons) */
+.trend-reel-rail {
+  position: absolute;
+  right: 12px;
+  bottom: 148px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.trend-rail-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.trend-rail-btn__circle {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(8, 10, 18, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  transition: transform 0.16s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.trend-rail-btn:hover .trend-rail-btn__circle {
+  background: rgba(15, 23, 42, 0.8);
+  border-color: rgba(0, 242, 254, 0.45);
+}
+
+.trend-rail-btn:active .trend-rail-btn__circle {
+  transform: scale(0.9);
+}
+
+.trend-rail-btn__circle svg {
+  width: 20px;
+  height: 20px;
+}
+
+.trend-rail-btn__label {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+/* Bottom Info + Big CTA Button */
+.trend-reel-footer {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.trend-reel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-right: 54px;
+}
+
+.trend-reel-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.trend-reel-tag--hot {
+  background: linear-gradient(135deg, rgba(251, 113, 133, 0.9), rgba(249, 115, 22, 0.9));
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.trend-reel-tag--price {
+  background: rgba(0, 242, 254, 0.18);
+  color: #67e8f9;
+  border-color: rgba(0, 242, 254, 0.4);
+}
+
+.trend-reel-tag--price20 {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.45);
+}
+
+.trend-reel-title {
+  margin: 0;
+  padding-right: 54px;
+  font-size: 1.06rem;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #ffffff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.trend-reel-cta {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 18px;
+  border: none;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #00f2fe 0%, #6366f1 52%, #ec4899 100%);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.96rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow:
+    0 8px 24px rgba(99, 102, 241, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.22) inset;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 0.16s ease, box-shadow 0.2s ease, filter 0.18s ease;
+}
+
+.trend-reel-cta:hover {
+  filter: brightness(1.06);
+  box-shadow:
+    0 10px 28px rgba(236, 72, 153, 0.48),
+    0 0 0 1px rgba(255, 255, 255, 0.3) inset;
+}
+
+.trend-reel-cta:active {
+  transform: scale(0.975);
+}
+
+/* Swipe Hint (auto fades after user scrolls) */
+.trend-swipe-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: rgba(8, 10, 18, 0.7);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.74rem;
+  font-weight: 600;
+  pointer-events: none;
+  animation: nhaySwipeFloat 1.8s ease-in-out infinite;
+  transition: opacity 0.35s ease;
+}
+
+.trend-swipe-hint.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes nhaySwipeFloat {
+  0%, 100% { transform: translate(-50%, 0); }
+  50% { transform: translate(-50%, -7px); }
+}
+
+/* Desktop Up/Down Navigation Chevrons */
+.trend-desktop-arrows {
+  display: none;
+}
+
+@media (min-width: 769px) {
+  .trend-feed-view {
+    bottom: 0;
+    padding: 16px 24px 86px;
+    background:
+      radial-gradient(circle at 50% 35%, rgba(99, 102, 241, 0.16), transparent 55%),
+      #05060b;
+  }
+
+  .trend-feed-hud {
+    top: 18px;
+    left: 24px;
+    right: 24px;
+  }
+
+  .trend-reel-stage {
+    width: auto;
+    height: 100%;
+    max-height: calc(100dvh - 104px);
+    gap: 18px;
+  }
+
+  .trend-reel-scroller {
+    width: min(420px, calc((100dvh - 104px) * 9 / 16));
+    height: 100%;
+    border-radius: 22px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  }
+
+  .trend-reel-unmute-chip {
+    top: 16px;
+  }
+
+  .trend-desktop-arrows {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .trend-desktop-arrow-btn {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(15, 20, 36, 0.8);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    transition: transform 0.16s ease, background 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+  }
+
+  .trend-desktop-arrow-btn:hover:not(:disabled) {
+    background: rgba(30, 41, 59, 0.95);
+    border-color: rgba(0, 242, 254, 0.55);
+    transform: scale(1.06);
+  }
+
+  .trend-desktop-arrow-btn:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+}

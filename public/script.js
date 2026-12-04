@@ -870,7 +870,10 @@ function hideAuthLoading() {
 function showExternalBrowserRequiredModal() {
     if (!requiresExternalBrowser()) return;
     const authModal = document.getElementById('auth-modal');
-    if (authModal) authModal.style.display = 'none';
+    if (authModal) {
+        authModal.style.display = 'none';
+        authModal.classList.remove('auth-modal--dismissible');
+    }
     const modal = document.getElementById('inapp-browser-modal');
     if (!modal) return;
     modal.hidden = false;
@@ -878,13 +881,22 @@ function showExternalBrowserRequiredModal() {
     applyTranslations();
 }
 
-function promptGoogleSignIn() {
+function promptGoogleSignIn(opts = {}) {
     if (requiresExternalBrowser()) {
         showExternalBrowserRequiredModal();
         return;
     }
     const authModal = document.getElementById('auth-modal');
     if (!authModal) return;
+    const dismissible = Boolean(opts && opts.dismissible);
+    authModal.classList.toggle('auth-modal--dismissible', dismissible);
+
+    const descEl = document.getElementById('auth-modal-desc');
+    if (descEl) {
+        if (!descEl.dataset.defaultText) descEl.dataset.defaultText = descEl.textContent || '';
+        descEl.textContent = (opts && opts.desc) ? opts.desc : descEl.dataset.defaultText;
+    }
+
     const v = document.getElementById('auth-banner-video');
     if (v && !v.src) {
         v.src = 'https://pub-2b53cd37b4a44642afdbb8bb470bde66.r2.dev/banner.mp4';
@@ -895,7 +907,23 @@ function promptGoogleSignIn() {
     if (inAppNote) inAppNote.style.display = 'none';
     authModal.style.display = 'flex';
     applyTranslations();
+    if (descEl && opts && opts.desc) {
+        descEl.textContent = opts.desc;
+    }
 }
+
+window.__nhayPromptAuthModal = (opts) => promptGoogleSignIn(opts || {});
+
+window.closeDismissibleAuthModal = () => {
+    const authModal = document.getElementById('auth-modal');
+    if (!authModal || !authModal.classList.contains('auth-modal--dismissible')) return;
+    authModal.style.display = 'none';
+    authModal.classList.remove('auth-modal--dismissible');
+    const v = document.getElementById('auth-banner-video');
+    if (v) {
+        try { v.pause(); } catch (_) {}
+    }
+};
 
 window.copyPageLinkForExternal = async (url) => {
     const link = url || window.location.href;
@@ -1275,6 +1303,9 @@ async function login() {
         return;
     }
     try {
+        if (typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive()) {
+            try { localStorage.setItem('nhay_pending_tab', JSON.stringify({ tab: 'trend', ts: Date.now() })); } catch (_) {}
+        }
         await window.nhayApi.signInWithGoogle();
     } catch (error) {
         console.error("Login Error", error);
@@ -1314,7 +1345,10 @@ async function handleUserLoggedIn(authUser) {
     currentUser = user;
 
     const authModal = document.getElementById('auth-modal');
-    if (authModal) authModal.style.display = 'none';
+    if (authModal) {
+        authModal.style.display = 'none';
+        authModal.classList.remove('auth-modal--dismissible');
+    }
 
     const loginBtn = document.getElementById('login-btn');
     const loginSection = document.getElementById('login-section');
@@ -1363,6 +1397,39 @@ async function handleUserLoggedIn(authUser) {
             window.openOrderModal();
         }, 500);
     }
+
+    // Restore Trend tab / pending Trend template after Google sign-in
+    let restoredTrendTab = false;
+    try {
+        const pendingTrendId = typeof window.consumeNhayPendingTrendId === 'function'
+            ? window.consumeNhayPendingTrendId()
+            : null;
+        let pendingTab = null;
+        try {
+            const rawTab = localStorage.getItem('nhay_pending_tab');
+            if (rawTab) {
+                localStorage.removeItem('nhay_pending_tab');
+                const pt = JSON.parse(rawTab);
+                if (pt && pt.tab === 'trend' && pt.ts && (Date.now() - Number(pt.ts)) < 10 * 60 * 1000) {
+                    pendingTab = 'trend';
+                }
+            }
+        } catch (_) {}
+
+        if (pendingTrendId && typeof window.switchNhayTab === 'function') {
+            restoredTrendTab = true;
+            window.switchNhayTab('trend', { trendId: pendingTrendId, syncUrl: true });
+            setTimeout(() => {
+                if (typeof window.openTrendOrderModal === 'function') {
+                    window.openTrendOrderModal(pendingTrendId);
+                }
+            }, 380);
+        } else if (pendingTab === 'trend' && typeof window.switchNhayTab === 'function') {
+            restoredTrendTab = true;
+            window.switchNhayTab('trend', { syncUrl: true });
+        }
+    } catch (_) {}
+    window.__nhayRestoredTrendTab = restoredTrendTab;
 
     // TikTok Pixel: Identify User for Advanced Matching
     if (typeof ttq !== 'undefined' && user.email) {
@@ -1436,6 +1503,7 @@ async function handleUserLoggedIn(authUser) {
         }
 
         document.querySelectorAll('.coin-balance-text').forEach(el => el.innerText = currentCoins);
+        if (typeof window.refreshNhayTrendHud === 'function') window.refreshNhayTrendHud();
         document.querySelectorAll('.user-greeting-text').forEach(el => el.innerText = t('dashboard.greeting', { name: data.displayName }));
         document.querySelectorAll('.user-email-text').forEach(el => el.innerText = data.email);
 
@@ -1487,6 +1555,12 @@ function navigateFromURLParam() {
             url.searchParams.delete('page');
             const clean = url.pathname + (url.search || '') + url.hash;
             window.history.replaceState({}, '', clean || '/');
+            if (typeof window.switchNhayTab === 'function') {
+                window.switchNhayTab('home', { syncUrl: false });
+            }
+        } else if ((window.__nhayRestoredTrendTab || (typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive())) && typeof window.switchNhayTab === 'function') {
+            window.__nhayRestoredTrendTab = false;
+            window.switchNhayTab('trend', { syncUrl: false });
         }
     } catch (e) {
         // Home = My videos
@@ -1495,6 +1569,8 @@ function navigateFromURLParam() {
 }
 
 function handleUserLoggedOut() {
+    const curPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    const onTrendTab = (typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive()) || curPath === '/trend';
     if (requiresExternalBrowser()) {
         showExternalBrowserRequiredModal();
         const loginBtn = document.getElementById('login-btn');
@@ -1502,12 +1578,21 @@ function handleUserLoggedOut() {
         if (loginBtn) loginBtn.style.display = 'none';
         if (loginSection) loginSection.style.display = 'none';
     } else {
-        promptGoogleSignIn();
+        if (!onTrendTab) {
+            promptGoogleSignIn({ dismissible: false });
+        } else {
+            const authModal = document.getElementById('auth-modal');
+            if (authModal) {
+                authModal.style.display = 'none';
+                authModal.classList.remove('auth-modal--dismissible');
+            }
+        }
         const loginBtn = document.getElementById('login-btn');
         const loginSection = document.getElementById('login-section');
         if (loginBtn) loginBtn.style.display = 'flex';
         if (loginSection) loginSection.style.display = '';
     }
+    if (typeof window.refreshNhayTrendHud === 'function') window.refreshNhayTrendHud();
 
     const profileMenu = document.getElementById('user-profile-menu');
     if (profileMenu) profileMenu.style.display = 'none';
@@ -1638,6 +1723,9 @@ window.showDashboard = showDashboard;
 window.navTo = (target) => {
     document.getElementById('dropdown-menu')?.classList.remove('show');
     document.getElementById('lang-menu')?.classList.remove('show');
+    if (typeof window.isNhayTrendTabActive === 'function' && window.isNhayTrendTabActive() && typeof window.switchNhayTab === 'function') {
+        window.switchNhayTab('home', { syncUrl: true });
+    }
 
     // [TỐI ƯU - MỨC 3] Khi rời khỏi trang admin -> unsub các listener admin để
     // không còn read khi admin không xem panel. Khi quay lại sẽ subscribe lại.
@@ -3862,6 +3950,9 @@ function renderMyOrders() {
     if (!grid) return;
 
     const docs = FB_CACHE.myOrders || [];
+    try {
+        window.dispatchEvent(new CustomEvent('nhay:orders-updated', { detail: { orders: docs } }));
+    } catch (_) {}
 
     if (docs.length === 0) {
         grid.innerHTML = `<div style="grid-column: 1/-1; text-align:center; opacity: 0.5; padding: 4rem 2rem; background: rgba(255,255,255,0.02); border-radius: 16px; border: 1px dashed var(--glass-border);">

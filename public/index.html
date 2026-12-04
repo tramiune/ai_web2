@@ -13,6 +13,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@300;400;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css?v=3">
     <link rel="stylesheet" href="trends-feature.css?v=5">
+    <link rel="stylesheet" href="/trend-feed.css?v=1">
     <link rel="icon" href="favicon.ico" sizes="any">
     <link rel="icon" type="image/png" href="icon-32.png" sizes="32x32">
     <link rel="icon" type="image/png" href="icon-192.png" sizes="192x192">
@@ -1397,11 +1398,12 @@
     <script src="lang-config.js"></script>
     <script src="translations.js?v=2"></script>
     <script src="translations-locales.js"></script>
-    <script src="trends-feature.js?v=5" defer></script>
+    <script src="trends-feature.js?v=6" defer></script>
+    <script src="/trend-feed.js?v=1" defer></script>
     <!-- Supabase Auth & Data Layer (Shared AquaAI Project, isolated nhay_* tables) -->
     <script type="module">
         import { nhayApi, ADMIN_EMAILS } from "./supabase-client.js?v=3";
-        import { initAppLogic } from "./script.js?v=11";
+        import { initAppLogic } from "./script.js?v=12";
 
         window.nhayApi = nhayApi;
         window.ADMIN_EMAILS = ADMIN_EMAILS;
@@ -1507,9 +1509,10 @@
             </linearGradient>
         </defs>
     </svg>
-    <!-- Forced Auth Modal (non-dismissible) -->
-    <div id="auth-modal" class="auth-modal-overlay" style="display: none;">
+    <!-- Forced Auth Modal (dismissible when opened on-demand from Trend tab) -->
+    <div id="auth-modal" class="auth-modal-overlay" style="display: none;" onclick="if (event.target === this && window.closeDismissibleAuthModal) window.closeDismissibleAuthModal()">
         <div class="auth-modal-card">
+            <button type="button" id="auth-modal-close-btn" class="auth-modal-close-btn" aria-label="Đóng" onclick="window.closeDismissibleAuthModal && window.closeDismissibleAuthModal()">&times;</button>
             <div style="width: 100%; aspect-ratio: 16/9; border-radius: 14px; overflow: hidden; background:#000; border: 1px solid rgba(255,255,255,0.12); margin-bottom: 1rem;">
                 <video id="auth-banner-video" autoplay muted loop playsinline style="width:100%; height:100%; object-fit: cover; display:block;"></video>
             </div>
@@ -1658,6 +1661,78 @@
             </div>
         </div>
     </div>
+
+    <!-- Full-Screen Trend Reel View (/trend tab) -->
+    <div id="trend-feed-view" class="trend-feed-view" role="region" aria-label="Bắt Trend AI">
+        <div class="trend-feed-hud">
+            <div class="trend-feed-hud__left">
+                <div class="trend-feed-pill">
+                    <span>🔥 Trend</span>
+                    <span id="trend-feed-counter" class="trend-feed-counter">1 / 26</span>
+                </div>
+            </div>
+            <div class="trend-feed-hud__right">
+                <button type="button" id="trend-hud-coin-btn" class="trend-feed-pill trend-feed-pill--btn" style="display: none;" aria-label="Nạp thêm Coin">
+                    <span>💎</span>
+                    <span id="trend-hud-coin-val">0</span>
+                    <span class="trend-feed-coin-plus">+</span>
+                </button>
+                <button type="button" id="trend-hud-login-btn" class="trend-feed-pill trend-feed-pill--btn trend-feed-pill--login" style="display: none;">
+                    <span>Đăng nhập</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="trend-reel-stage">
+            <div id="trend-reel-scroller" class="trend-reel-scroller"></div>
+            <div class="trend-desktop-arrows" aria-label="Chuyển mẫu Trend">
+                <button type="button" id="trend-arrow-up" class="trend-desktop-arrow-btn" aria-label="Mẫu trước">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
+                </button>
+                <button type="button" id="trend-arrow-down" class="trend-desktop-arrow-btn" aria-label="Mẫu tiếp theo">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+            </div>
+        </div>
+
+        <div id="trend-swipe-hint" class="trend-swipe-hint" aria-hidden="true">
+            <span>↑</span>
+            <span>Vuốt lên xem mẫu khác</span>
+        </div>
+    </div>
+
+    <!-- TikTok-style Bottom Navigation Bar: Home (left) — [ + ] (center) — Trend (right) -->
+    <nav id="app-bottom-nav" class="app-bottom-nav" aria-label="Điều hướng chính">
+        <button type="button" id="bottom-tab-home" class="app-bottom-nav__tab is-active" data-tab="home" aria-current="page">
+            <span class="app-bottom-nav__icon-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 10.5L12 3l9 7.5"></path>
+                    <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"></path>
+                </svg>
+                <span id="bottom-nav-home-badge" class="app-bottom-nav__badge"></span>
+            </span>
+            <span class="app-bottom-nav__label">Home</span>
+        </button>
+
+        <button type="button" id="bottom-tab-create" class="app-bottom-nav__create" aria-label="Tạo video mới" title="Tạo video mới">
+            <span class="app-bottom-nav__create-core">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+            </span>
+        </button>
+
+        <button type="button" id="bottom-tab-trend" class="app-bottom-nav__tab" data-tab="trend" aria-current="false">
+            <span class="app-bottom-nav__icon-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 2c.5 3.2-1.5 5.2-3 6.8C7.5 10.4 6.5 12 6.5 14a5.5 5.5 0 0 0 11 0c0-3.2-2.2-5.4-3-7.5-.4 1.2-1.2 2-2.2 2.4.7-2 .8-4.5-.3-6.9z"></path>
+                </svg>
+                <span class="app-bottom-nav__dot-hot" aria-hidden="true"></span>
+            </span>
+            <span class="app-bottom-nav__label">Trend</span>
+        </button>
+    </nav>
 
 </body>
 

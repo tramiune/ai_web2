@@ -101,6 +101,18 @@ export default {
       return new Response(upstream.body, { status: upstream.status, headers });
     }
 
+    // SPA route for /trend (normalize trailing slash so relative asset paths resolve cleanly to /)
+    if (url.pathname === '/trend/' && (method === 'GET' || method === 'HEAD')) {
+      return Response.redirect(url.origin + '/trend' + url.search, 302);
+    }
+    if (url.pathname === '/trend' && (method === 'GET' || method === 'HEAD') && env.ASSETS) {
+      const indexReq = new Request(new URL('/index.html', url.origin), {
+        method,
+        headers: request.headers,
+      });
+      return env.ASSETS.fetch(indexReq);
+    }
+
     // Static assets from public/ (with charset fix for prompt txt)
     if (env.ASSETS) {
       const assetResponse = await env.ASSETS.fetch(request);

@@ -658,7 +658,14 @@
 
         const isLoggedIn = Boolean(_authUser || window.__currentUserData);
         if (!isLoggedIn) {
-            if (typeof window.loginUser === 'function') window.loginUser();
+            if (typeof window.saveNhayPendingTrendId === 'function' && _activeTrend?.id) {
+                window.saveNhayPendingTrendId(_activeTrend.id);
+            }
+            if (typeof window.__nhayPromptAuthModal === 'function') {
+                window.__nhayPromptAuthModal({ dismissible: true });
+            } else if (typeof window.loginUser === 'function') {
+                window.loginUser();
+            }
             notify(tr('Vui lòng đăng nhập trước khi tạo video.', 'Please sign in before creating a video.'));
             return;
         }
@@ -837,6 +844,13 @@
 
                 closeTrendOrderModal();
                 notify(tr('🎉 Đã tạo đơn Bắt Trend thành công! Video đang được xử lý.', '🎉 Trend order created! Your video is now processing.'));
+
+                // Notify bottom-bar / Trend feed module (auto-switches to Home & scrolls to orders)
+                try {
+                    window.dispatchEvent(new CustomEvent('nhay:trend-order-created', {
+                        detail: { orderId, trendId: item.id }
+                    }));
+                } catch (_) {}
 
                 // Scroll gently to orders grid so customer sees their new order
                 const ordersGrid = document.getElementById('my-orders-grid');
